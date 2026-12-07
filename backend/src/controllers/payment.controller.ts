@@ -110,6 +110,11 @@ export async function confirmPayment(
     const { bookingId } = req.body as { bookingId: string };
     const userId = req.user!.userId;
 
+    if (!bookingId || typeof bookingId !== 'string') {
+      res.status(400).json({ success: false, message: 'bookingId là bắt buộc' });
+      return;
+    }
+
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
     });
@@ -119,7 +124,32 @@ export async function confirmPayment(
       return;
     }
 
-    // Cập nhật trạng thái sang PENDING để chờ Admin xác nhận
+    // Đơn đã thanh toán → không cho xác nhận lại
+    if (booking.paymentStatus === 'PAID') {
+      res.status(400).json({ success: false, message: 'Đơn đặt phòng này đã được thanh toán' });
+      return;
+    }
+
+    // Đã gửi xác nhận trước đó → trả về thành công (idempotent), không cập nhật lại
+    if (booking.status === 'AWAITING_CONFIRMATION') {
+      res.status(200).json({
+        success: true,
+        message: 'Bạn đã gửi xác nhận trước đó. Vui lòng chờ Admin kiểm tra và duyệt.',
+      });
+      return;
+    }
+
+    // Chỉ cho phép xác nhận khi đơn đang chờ thanh toán
+    if (!['AWAITING_PAYMENT', 'PENDING'].includes(booking.status)) {
+      res.status(400).json({
+        success: false,
+        message: 'Không thể xác nhận thanh toán cho đơn ở trạng thái hiện tại',
+        code: 'INVALID_BOOKING_STATUS',
+      });
+      return;
+    }
+
+    // Cập nhật trạng thái sang AWAITING_CONFIRMATION để chờ Admin xác nhận
     await prisma.$transaction([
       prisma.booking.update({
         where: { id: bookingId },
@@ -128,9 +158,16 @@ export async function confirmPayment(
           paymentStatus: 'UNPAID' // Vẫn là UNPAID cho đến khi Admin duyệt
         },
       }),
-      prisma.payment.update({
+      // Dùng upsert để không lỗi khi chưa gọi /vietqr/create trước đó
+      prisma.payment.upsert({
         where: { bookingId },
-        data: { status: 'PENDING' },
+        create: {
+          bookingId,
+          method: booking.paymentMethod || 'VIETQR',
+          amount: booking.totalPrice,
+          status: 'PENDING',
+        },
+        update: { status: 'PENDING' },
       }),
     ]);
 

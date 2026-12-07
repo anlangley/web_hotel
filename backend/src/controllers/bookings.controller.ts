@@ -45,7 +45,6 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
       guestsCount,
       roomsCount,
       specialRequest,
-      discount,
       paymentMethod,
       useWeekendDiscount,
     }: CreateBookingInput = req.body;
@@ -154,9 +153,12 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
 
         finalDiscount = Number(voucher.discount);
         finalVoucherCode = voucher.code;
-      } else if (discount) {
-        finalDiscount = Number(discount);
       }
+      // Lưu ý: KHÔNG nhận mức giảm giá từ client — chỉ tính từ voucher hoặc ưu đãi cuối tuần ở server
+
+      // Chặn mức giảm giá ngoài khoảng hợp lệ [0, 1] (phòng dữ liệu voucher sai)
+      if (!Number.isFinite(finalDiscount) || finalDiscount < 0) finalDiscount = 0;
+      if (finalDiscount > 1) finalDiscount = 1;
 
       const discountAmount = finalDiscount ? rawSubtotal * finalDiscount : 0;
       const subtotal = rawSubtotal - discountAmount;

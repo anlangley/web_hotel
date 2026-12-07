@@ -40,8 +40,6 @@ export const createBookingSchema = z
       .max(500, 'Yêu cầu đặc biệt không được quá 500 ký tự')
       .optional(),
 
-    discount: z.number().optional(),
-
     paymentMethod: z.enum(['MOMO', 'VNPAY', 'ZALOPAY', 'CARD', 'CASH', 'VIETQR']).optional(),
 
     voucherCode: z.string().optional(),

@@ -48,10 +48,10 @@ export const env = {
     'MOMO_ENDPOINT',
     'https://test-payment.momo.vn/v2/gateway/api/create'
   ),
-  MOMO_REDIRECT_URL: optional('MOMO_REDIRECT_URL', 'luxstay://payment/result'),
+  MOMO_REDIRECT_URL: optional('MOMO_REDIRECT_URL', 'http://localhost:5173/booking/payment'),
   MOMO_NOTIFY_URL: required('MOMO_NOTIFY_URL'),
 
   // URLs
   API_BASE_URL: optional('API_BASE_URL', 'http://localhost:3000'),
-  FRONTEND_URL: optional('FRONTEND_URL', 'http://localhost:8081'),
+  FRONTEND_URL: optional('FRONTEND_URL', 'http://localhost:5173'),
 } as const;

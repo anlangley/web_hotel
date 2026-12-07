@@ -1,50 +1,53 @@
-# Welcome to your Expo app 👋
+# LuxStay — Website đặt phòng khách sạn
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+| Phần | Thư mục | Công nghệ |
+|---|---|---|
+| Web (khách + admin) | `frontend/` | React + Vite + React Router |
+| API | `backend/` | Node.js + Express + Prisma + SQL Server |
 
-## Get started
+## Yêu cầu
 
-1. Install dependencies
+- Node.js 18+
+- SQL Server (local hoặc Docker)
 
-   ```bash
-   npm install
-   ```
+## Cài đặt & chạy
 
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+### 1. Backend
 
 ```bash
-npm run reset-project
+cd backend
+npm install
+cp .env.example .env      # rồi sửa DATABASE_URL, JWT_SECRET, EMAIL_*...
+npx prisma generate
+npx prisma db push        # tạo bảng theo prisma/schema.prisma
+npm run db:seed           # (tuỳ chọn) dữ liệu mẫu
+npm run dev               # http://localhost:3000
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+### 2. Frontend
 
-## Learn more
+```bash
+cd frontend
+npm install
+npm run dev               # http://localhost:5173
+```
 
-To learn more about developing your project with Expo, look at the following resources:
+Vite đã cấu hình proxy `/api` và `/uploads` sang `http://localhost:3000`, nên không cần đặt `VITE_API_URL` khi chạy local.
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+## Biến môi trường quan trọng (`backend/.env`)
 
-## Join the community
+| Biến | Ý nghĩa |
+|---|---|
+| `DATABASE_URL` | Chuỗi kết nối SQL Server |
+| `JWT_SECRET` | Khoá ký JWT (đổi khi deploy) |
+| `EMAIL_USER`, `EMAIL_PASS` | Tài khoản gửi mail (Gmail App Password) |
+| `FRONTEND_URL` | Địa chỉ web — dùng cho CORS và link đặt lại mật khẩu |
+| `API_BASE_URL` | Địa chỉ API — dùng để tạo URL ảnh upload |
+| `NODE_ENV` | `production` sẽ ẩn chi tiết lỗi 5xx |
 
-Join our community of developers creating universal apps.
+## Build production
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+```bash
+cd backend && npm run build && npm start
+cd frontend && npm run build   # output: frontend/dist
+```

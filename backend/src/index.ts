@@ -36,12 +36,9 @@ app.use(
   cors({
     origin: [
       env.FRONTEND_URL,
-      'http://localhost:5173',
-      'http://localhost:5174',
-      'http://localhost:8081',
-      'http://192.168.1.13:8081',
-      'http://localhost:19000',
-      'http://localhost:19006'
+      'http://localhost:5173', // Vite dev
+      'http://localhost:5174', // Vite dev (cổng dự phòng)
+      'http://localhost:4173', // Vite preview
     ],
     credentials: true,
   })

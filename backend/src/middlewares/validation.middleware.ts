@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError, ZodObject } from 'zod';
+import { env } from '../config/env';
 
 /**
  * Validate request body, query, params với Zod schema
@@ -65,9 +66,28 @@ export function errorHandler(
     return;
   }
 
+  // Lỗi upload từ multer (vượt dung lượng, sai field...) → lỗi phía client
+  if (err?.name === 'MulterError') {
+    res.status(400).json({
+      success: false,
+      message: err.code === 'LIMIT_FILE_SIZE' ? 'File vượt quá dung lượng cho phép' : 'Tải file lên không hợp lệ',
+    });
+    return;
+  }
+
   // Default
-  res.status(err.status ?? 500).json({
+  const rawStatus = Number(err?.status ?? err?.statusCode);
+  const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+
+  // Lỗi 4xx là lỗi chủ động (dữ liệu sai, JSON hỏng...) → được trả message.
+  // Lỗi 5xx ở production → ẩn chi tiết để tránh lộ thông tin nội bộ (Prisma, SQL, stack...).
+  const isServerError = status >= 500;
+  const hideDetails = isServerError && env.NODE_ENV === 'production';
+
+  res.status(status).json({
     success: false,
-    message: err.message ?? 'Lỗi hệ thống, vui lòng thử lại sau',
+    message: hideDetails
+      ? 'Lỗi hệ thống, vui lòng thử lại sau'
+      : err?.message || 'Lỗi hệ thống, vui lòng thử lại sau',
   });
 }

@@ -22,7 +22,9 @@ const fileFilter = (_req: Request, file: any, cb: any) => {
   if (allowedTypes.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new Error('Chỉ chấp nhận file ảnh (jpg, png, webp)'), false);
+    const err: any = new Error('Chỉ chấp nhận file ảnh (jpg, png, webp)');
+    err.status = 400; // Lỗi phía client → errorHandler vẫn trả message ở production
+    cb(err, false);
   }
 };
 
@@ -67,9 +69,8 @@ export const uploadAvatar = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    const host = req.get('host');
-    const protocol = req.protocol || 'http';
-    const avatarUrl = host ? `${protocol}://${host}/uploads/${file.filename}` : `${env.API_BASE_URL}/uploads/${file.filename}`;
+    // Luôn dùng API_BASE_URL cấu hình sẵn — KHÔNG tin header Host do client gửi lên
+    const avatarUrl = `${env.API_BASE_URL}/uploads/${file.filename}`;
 
     // Cập nhật avatarUrl trong DB
     const user = await prisma.user.update({

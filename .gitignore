@@ -56,27 +56,13 @@ frontend/dist-ssr/
 .vite-temp/
 
 # ==========================================
-# Mobile (Expo & React Native)
+# Keys & certificates
 # ==========================================
-.expo/
-web-build/
-expo-env.d.ts
-
-# Native builds & generated folders
-ios/
-android/
-.kotlin/
-*.orig.*
 *.jks
 *.p8
 *.p12
 *.key
-*.mobileprovision
-*.apk
-*.aab
-
-# Metro bundler
-.metro-health-check*
+*.pem
 
 # ==========================================
 # TypeScript & Build Caches
