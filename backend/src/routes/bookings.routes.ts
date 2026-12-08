@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   createBooking,
   getMyBookings,
+  getBookingById,
   getAllBookings,
   updateBookingStatus,
   cancelBooking,
@@ -28,6 +29,8 @@ router.get(
   validate(z.object({ query: bookingQuerySchema })),
   getMyBookings
 );
+
+router.get('/:id', getBookingById);
 
 router.put('/:id/cancel', cancelBooking);
 

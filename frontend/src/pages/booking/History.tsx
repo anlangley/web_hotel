@@ -1,19 +1,25 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FaHistory } from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { PageHeader } from '../../components/layout/PageHeader';
-import { BookingCard } from '../../components/booking/BookingCard';
+import {
+  BookingCard,
+  BOOKING_HOLD_TIME_MS,
+  DEFAULT_ADMIN_CONFIRM_TIMEOUT_MS,
+} from '../../components/booking/BookingCard';
 import type { BookingItem } from '../../components/booking/BookingCard';
 import { EmptyState } from '../../components/feedback/EmptyState';
 import { ConfirmModal } from '../../components/feedback/ConfirmModal';
 import { ReviewModal } from '../../components/reviews/ReviewModal';
+import { RefundRequestModal } from '../../components/booking/RefundRequestModal';
 import { Skeleton } from '../../components/feedback/Skeleton';
 import './Booking.css';
 
 const STATUS_TABS = [
   { id: 'ALL', label: 'Tất cả' },
   { id: 'AWAITING_PAYMENT', label: 'Chờ thanh toán' },
+  { id: 'AWAITING_CONFIRMATION', label: 'Chờ xác nhận' },
   { id: 'CONFIRMED', label: 'Đã xác nhận' },
   { id: 'COMPLETED', label: 'Đã hoàn thành' },
   { id: 'CANCELLED', label: 'Đã hủy' },
@@ -25,6 +31,9 @@ export const History: React.FC = () => {
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [activeTab, setActiveTab] = useState('ALL');
   const [isLoading, setIsLoading] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [adminConfirmTimeoutMs, setAdminConfirmTimeoutMs] = useState(DEFAULT_ADMIN_CONFIRM_TIMEOUT_MS);
+  const expiredSyncedKeysRef = useRef<Set<string>>(new Set());
 
   // Cancel Modal State
   const [cancelBookingId, setCancelBookingId] = useState<string | null>(null);
@@ -33,22 +42,82 @@ export const History: React.FC = () => {
   // Review Modal State
   const [reviewRoomId, setReviewRoomId] = useState<string | null>(null);
 
+  // Refund Modal State
+  const [refundBooking, setRefundBooking] = useState<BookingItem | null>(null);
+
   useEffect(() => {
-    fetchBookings();
+    void fetchBookings();
   }, [activeTab]);
 
-  const fetchBookings = async () => {
-    setIsLoading(true);
+  useEffect(() => {
+    const hasActiveCountdown = bookings.some((b) => {
+      if (b.status === 'AWAITING_PAYMENT' && b.createdAt) {
+        return !Number.isNaN(new Date(b.createdAt).getTime());
+      }
+      if (
+        b.status === 'AWAITING_CONFIRMATION' &&
+        b.paymentMethod === 'VIETQR' &&
+        b.payment?.submittedAt
+      ) {
+        return !Number.isNaN(new Date(b.payment.submittedAt).getTime());
+      }
+      return false;
+    });
+
+    if (!hasActiveCountdown) return;
+
+    setNowMs(Date.now());
+    const interval = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [bookings]);
+
+  useEffect(() => {
+    const newlyExpiredKeys: string[] = [];
+
+    for (const b of bookings) {
+      const key = `${b.id}:${b.status}`;
+      if (expiredSyncedKeysRef.current.has(key)) continue;
+
+      if (b.status === 'AWAITING_PAYMENT' && b.createdAt) {
+        const createdTime = new Date(b.createdAt).getTime();
+        if (!Number.isNaN(createdTime) && nowMs - createdTime >= BOOKING_HOLD_TIME_MS) {
+          newlyExpiredKeys.push(key);
+        }
+      } else if (
+        b.status === 'AWAITING_CONFIRMATION' &&
+        b.paymentMethod === 'VIETQR' &&
+        b.payment?.submittedAt
+      ) {
+        const submittedTime = new Date(b.payment.submittedAt).getTime();
+        if (!Number.isNaN(submittedTime) && nowMs - submittedTime >= adminConfirmTimeoutMs) {
+          newlyExpiredKeys.push(key);
+        }
+      }
+    }
+
+    if (newlyExpiredKeys.length === 0) return;
+    newlyExpiredKeys.forEach((k) => expiredSyncedKeysRef.current.add(k));
+    void fetchBookings(true);
+  }, [nowMs, bookings, adminConfirmTimeoutMs]);
+
+  const fetchBookings = async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const url = activeTab === 'ALL' ? '/bookings/my-bookings' : `/bookings/my-bookings?status=${activeTab}`;
       const res = await apiClient.get(url);
       if (res.data?.success) {
         setBookings(res.data.data.bookings || []);
+        const timeoutMinutes = Number(res.data.data.adminConfirmTimeoutMinutes);
+        if (timeoutMinutes > 0) {
+          setAdminConfirmTimeoutMs(timeoutMinutes * 60 * 1000);
+        }
       }
     } catch (err) {
       console.error('Error fetching bookings:', err);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
@@ -59,7 +128,7 @@ export const History: React.FC = () => {
       const res = await apiClient.put(`/bookings/${cancelBookingId}/cancel`);
       if (res.data?.success) {
         setCancelBookingId(null);
-        fetchBookings();
+        void fetchBookings();
       }
     } catch (err) {
       console.error('Error cancelling booking:', err);
@@ -130,9 +199,12 @@ export const History: React.FC = () => {
             <BookingCard
               key={booking.id}
               booking={booking}
+              nowMs={nowMs}
+              adminConfirmTimeoutMs={adminConfirmTimeoutMs}
               onCancel={(id) => setCancelBookingId(id)}
               onPayNow={handlePayNow}
               onOpenReview={(roomId) => setReviewRoomId(roomId)}
+              onRequestRefund={(b) => setRefundBooking(b)}
             />
           ))}
         </div>
@@ -159,6 +231,14 @@ export const History: React.FC = () => {
           onSubmit={handleReviewSubmit}
         />
       )}
+
+      {/* Refund Request Modal */}
+      <RefundRequestModal
+        isOpen={!!refundBooking}
+        booking={refundBooking}
+        onClose={() => setRefundBooking(null)}
+        onSuccess={() => void fetchBookings(true)}
+      />
     </div>
   );
 };

@@ -40,7 +40,7 @@ export const createBookingSchema = z
       .max(500, 'Yêu cầu đặc biệt không được quá 500 ký tự')
       .optional(),
 
-    paymentMethod: z.enum(['MOMO', 'VNPAY', 'ZALOPAY', 'CARD', 'CASH', 'VIETQR']).optional(),
+    paymentMethod: z.enum(['MOMO', 'VNPAY', 'ZALOPAY', 'CARD', 'CASH', 'VIETQR', 'WALLET']).optional(),
 
     voucherCode: z.string().optional(),
 
@@ -76,6 +76,7 @@ export const updateBookingStatusSchema = z.object({
   status: z.enum(['AWAITING_PAYMENT', 'AWAITING_CONFIRMATION', 'CONFIRMED', 'CANCELLED', 'COMPLETED', 'PENDING'], {
     message: 'Trạng thái không hợp lệ hoặc bị thiếu'
   }),
+  reason: z.string().trim().max(500, 'Lý do tối đa 500 ký tự').optional(),
 });
 
 export const bookingQuerySchema = z.object({

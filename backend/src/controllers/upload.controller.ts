@@ -88,3 +88,27 @@ export const uploadAvatar = async (req: Request, res: Response, next: NextFuncti
     next(error);
   }
 };
+
+/**
+ * Upload ảnh biên lai chuyển khoản (User)
+ */
+export const uploadProof = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const file = req.file as any;
+
+    if (!file) {
+      res.status(400).json({ success: false, message: 'Vui lòng chọn ảnh biên lai chuyển khoản' });
+      return;
+    }
+
+    const proofImageUrl = `${env.API_BASE_URL}/uploads/${file.filename}`;
+
+    res.status(200).json({
+      success: true,
+      message: 'Tải ảnh biên lai thành công',
+      data: { proofImageUrl },
+    });
+  } catch (error) {
+    next(error);
+  }
+};

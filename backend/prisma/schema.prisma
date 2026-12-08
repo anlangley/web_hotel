@@ -26,6 +26,9 @@ model User {
   reviews             Review[]
   favorites           Favorite[]
   notifications       Notification[]
+  wallet              Wallet?
+  refundRequests      RefundRequest[]
+  walletPaymentOtps   WalletPaymentOtp[]
 
   @@map("Users")
 }
@@ -90,9 +93,12 @@ model Booking {
   updatedAt      DateTime @updatedAt
   room           Room     @relation(fields: [roomId], references: [id])
   user           User     @relation(fields: [userId], references: [id])
-  payment        Payment?
-  voucherCode    String?  @db.NVarChar(50)
-  discountAmount Decimal? @db.Decimal(18, 2)
+  payment            Payment?
+  refundRequest      RefundRequest?
+  walletPaymentOtp   WalletPaymentOtp?
+  walletTransactions WalletTransaction[]
+  voucherCode        String?             @db.NVarChar(50)
+  discountAmount     Decimal?            @db.Decimal(18, 2)
 
   @@map("Bookings")
 }
@@ -108,6 +114,7 @@ model Payment {
   momoMessage    String?   @db.NVarChar(500)
   momoPayUrl     String?
   status         String    @default("UNPAID") @db.NVarChar(50)
+  submittedAt    DateTime?
   paidAt         DateTime?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -166,4 +173,70 @@ model Voucher {
   updatedAt DateTime @updatedAt
 
   @@map("Vouchers")
+}
+
+model Wallet {
+  id           String              @id @default(uuid())
+  userId       String              @unique
+  balance      Decimal             @default(0) @db.Decimal(18, 2)
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  user         User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions WalletTransaction[]
+
+  @@map("Wallets")
+}
+
+model RefundRequest {
+  id                 String              @id @default(uuid())
+  bookingId          String              @unique
+  userId             String
+  amount             Decimal             @db.Decimal(18, 2)
+  reason             String              @db.NVarChar(500)
+  proofImageUrl      String?             @db.NVarChar(500)
+  status             String              @default("PENDING") @db.NVarChar(50)
+  adminNote          String?             @db.NVarChar(500)
+  processedBy        String?
+  processedAt        DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  booking            Booking             @relation(fields: [bookingId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user               User                @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  walletTransactions WalletTransaction[]
+
+  @@map("RefundRequests")
+}
+
+model WalletTransaction {
+  id              String         @id @default(uuid())
+  walletId        String
+  type            String         @db.NVarChar(30)
+  amount          Decimal        @db.Decimal(18, 2)
+  balanceBefore   Decimal        @db.Decimal(18, 2)
+  balanceAfter    Decimal        @db.Decimal(18, 2)
+  bookingId       String?
+  refundRequestId String?
+  description     String         @db.NVarChar(500)
+  createdAt       DateTime       @default(now())
+  wallet          Wallet         @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  booking         Booking?       @relation(fields: [bookingId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  refundRequest   RefundRequest? @relation(fields: [refundRequestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("WalletTransactions")
+}
+
+model WalletPaymentOtp {
+  id        String   @id @default(uuid())
+  bookingId String   @unique
+  userId    String
+  otpHash   String   @db.NVarChar(128)
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  sentAt    DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  booking   Booking  @relation(fields: [bookingId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user      User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("WalletPaymentOtps")
 }

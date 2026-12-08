@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { upload, uploadImages, uploadAvatar } from '../controllers/upload.controller';
+import { upload, uploadImages, uploadAvatar, uploadProof } from '../controllers/upload.controller';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware';
 
 const router = Router();
@@ -25,6 +25,17 @@ router.post(
   authenticate,
   upload.single('avatar'),
   uploadAvatar
+);
+
+/**
+ * @route   POST /api/upload/proof
+ * @desc    Upload ảnh biên lai chuyển khoản (User)
+ */
+router.post(
+  '/proof',
+  authenticate,
+  upload.single('proof'),
+  uploadProof
 );
 
 export default router;

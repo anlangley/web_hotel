@@ -54,4 +54,7 @@ export const env = {
   // URLs
   API_BASE_URL: optional('API_BASE_URL', 'http://localhost:3000'),
   FRONTEND_URL: optional('FRONTEND_URL', 'http://localhost:5173'),
+
+  // Booking & Refund Timeouts
+  ADMIN_CONFIRM_TIMEOUT_MINUTES: parseInt(optional('ADMIN_CONFIRM_TIMEOUT_MINUTES', '30'), 10),
 } as const;

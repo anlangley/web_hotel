@@ -1,5 +1,5 @@
 import React from 'react';
-import { FaCreditCard, FaQrcode, FaMoneyBillWave, FaShieldAlt } from 'react-icons/fa';
+import { FaWallet, FaQrcode, FaMoneyBillWave, FaShieldAlt } from 'react-icons/fa';
 import { PageHeader } from '../../components/layout/PageHeader';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
@@ -13,10 +13,10 @@ export const PaymentMethods: React.FC = () => {
       status: 'Khuyên dùng',
     },
     {
-      title: 'Ví MoMo',
-      desc: 'Thanh toán trực tiếp bằng số dư ví MoMo hoặc tài nguyên liên kết an toàn.',
-      icon: <FaCreditCard size={28} color="#A50064" />,
-      status: 'Hỗ trợ',
+      title: 'Ví LuxStay (Số dư hoàn tiền)',
+      desc: 'Nhận tiền hoàn trực tiếp khi đơn VietQR bị hủy hoặc quá hạn duyệt và thanh toán tức thì cho đơn đặt phòng mới.',
+      icon: <FaWallet size={28} color="#D97706" />,
+      status: 'Tức thì',
     },
     {
       title: 'Thanh toán khi nhận phòng (Tại quầy)',

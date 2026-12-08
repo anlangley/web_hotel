@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import prisma from '../lib/prisma';
@@ -84,6 +85,14 @@ export async function register(req: Request, res: Response, next: NextFunction):
 export async function verifyEmail(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { token } = req.query as { token: string };
+
+    if (!token || typeof token !== 'string' || !token.trim()) {
+      res.status(400).json({
+        success: false,
+        message: 'Token xác thực không hợp lệ',
+      });
+      return;
+    }
 
     const user = await prisma.user.findFirst({
       where: {
@@ -256,16 +265,15 @@ export async function forgotPassword(req: Request, res: Response, next: NextFunc
     const genericMsg = 'Nếu email tồn tại, chúng tôi đã gửi hướng dẫn đặt lại mật khẩu.';
 
     if (user) {
-      // Tạo mã OTP 6 số
-      const resetPasswordToken = Math.floor(100000 + Math.random() * 900000).toString();
-      const resetPasswordExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
+      // Tạo mã OTP 6 số bằng crypto.randomInt
+      const resetPasswordToken = crypto.randomInt(100000, 1000000).toString();
+      const resetPasswordExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 phút
 
       await prisma.user.update({
         where: { id: user.id },
         data: { resetPasswordToken, resetPasswordExpiry },
       });
 
-      const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${resetPasswordToken}`;
       sendPasswordResetEmail(email, user.name, resetPasswordToken).catch(console.error);
     }
 
@@ -281,10 +289,11 @@ export async function forgotPassword(req: Request, res: Response, next: NextFunc
  */
 export async function resetPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { token, password }: ResetPasswordInput = req.body;
+    const { email, token, password }: ResetPasswordInput = req.body;
 
     const user = await prisma.user.findFirst({
       where: {
+        email,
         resetPasswordToken: token,
         resetPasswordExpiry: { gt: new Date() },
       },

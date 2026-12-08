@@ -86,7 +86,11 @@ export const forgotPasswordSchema = z.object({
  */
 export const resetPasswordSchema = z
   .object({
-    token: z.string().min(1, 'Token không hợp lệ'),
+    email: z
+      .string({ message: 'Email là bắt buộc' })
+      .email('Email không đúng định dạng')
+      .toLowerCase(),
+    token: z.string({ message: 'Mã xác thực là bắt buộc' }).trim().min(6, 'Mã xác thực không hợp lệ'),
     password: z
       .string()
       .min(8, 'Mật khẩu phải có ít nhất 8 ký tự')

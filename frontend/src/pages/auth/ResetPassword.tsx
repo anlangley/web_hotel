@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { FaKey, FaLock, FaEye, FaEyeSlash, FaHotel } from 'react-icons/fa';
+import { FaEnvelope, FaKey, FaLock, FaEye, FaEyeSlash, FaHotel } from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
@@ -12,7 +12,8 @@ import './Auth.css';
 
 const resetPasswordSchema = z
   .object({
-    token: z.string().min(1, 'Vui lòng nhập mã xác thực từ email'),
+    email: z.string().min(1, 'Vui lòng nhập Email').email('Email không đúng định dạng'),
+    token: z.string().trim().min(6, 'Vui lòng nhập mã xác thực hợp lệ từ email'),
     password: z
       .string()
       .min(8, 'Mật khẩu phải có ít nhất 8 ký tự')
@@ -44,13 +45,14 @@ export const ResetPassword: React.FC = () => {
     formState: { errors, isSubmitting },
   } = useForm<ResetPasswordForm>({
     resolver: zodResolver(resetPasswordSchema),
-    defaultValues: { token: '', password: '', confirmPassword: '' },
+    defaultValues: { email: emailParam, token: '', password: '', confirmPassword: '' },
   });
 
   const onSubmit = async (data: ResetPasswordForm) => {
     try {
       setApiError('');
       const response = await apiClient.post('/auth/reset-password', {
+        email: data.email,
         token: data.token,
         password: data.password,
         confirmPassword: data.confirmPassword,
@@ -89,6 +91,15 @@ export const ResetPassword: React.FC = () => {
           )}
 
           <form onSubmit={handleSubmit(onSubmit)} className="auth-form">
+            <Input
+              label="Email tài khoản"
+              type="email"
+              placeholder="example@gmail.com"
+              leftIcon={<FaEnvelope />}
+              error={errors.email?.message}
+              {...register('email')}
+            />
+
             <Input
               label="Mã xác thực (Token)"
               type="text"
