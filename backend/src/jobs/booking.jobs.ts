@@ -1,20 +1,34 @@
 import cron from 'node-cron';
 import prisma from '../lib/prisma';
+import { env } from '../config/env';
+import { createNotification, notifyAdmins } from '../utils/notification.helper';
+import { sendAdminTimeoutRefundEmail } from '../services/email.service';
+
+export const BOOKING_HOLD_TIME_MINUTES = 10;
+export const BOOKING_HOLD_TIME_MS = BOOKING_HOLD_TIME_MINUTES * 60 * 1000;
+export const ADMIN_CONFIRM_TIMEOUT_MINUTES = env.ADMIN_CONFIRM_TIMEOUT_MINUTES;
+export const ADMIN_CONFIRM_TIMEOUT_MS = ADMIN_CONFIRM_TIMEOUT_MINUTES * 60 * 1000;
 
 /**
  * Initialize all scheduled jobs
  */
 export function initJobs() {
+  // Quét ngay khi khởi động server để không bỏ sót đơn quá hạn / quá giờ check-out
+  void autoCheckOut();
+  void cancelExpiredUnpaidBookings();
+  void cancelExpiredAwaitingConfirmationBookings();
+
   // Chạy mỗi giờ một lần vào phút thứ 0 (0 * * * *)
   cron.schedule('0 * * * *', async () => {
     console.log('[Job] Đang kiểm tra và tự động giải phóng phòng...');
     await autoCheckOut();
   });
 
-  // Chạy quét mỗi 1 phút để tự động hủy đơn đặt phòng hết hạn thanh toán (Hold Timeout)
+  // Chạy quét mỗi 1 phút để tự động hủy đơn hết hạn thanh toán & đơn chờ Admin duyệt quá hạn
   cron.schedule('*/1 * * * *', async () => {
-    console.log('[Job] Đang quét các đơn chờ thanh toán hết hạn...');
-    await autoCancelUnpaidBookings();
+    console.log('[Job] Đang quét các đơn quá hạn thanh toán và quá hạn xác nhận...');
+    await cancelExpiredUnpaidBookings();
+    await cancelExpiredAwaitingConfirmationBookings();
   });
 
   // Chạy test mỗi 5 phút trong môi trường dev (tùy chọn)
@@ -27,103 +41,172 @@ export function initJobs() {
 }
 
 /**
- * Tự động chuyển CONFIRMED -> COMPLETED nếu đã quá ngày checkout
- * và giải phóng Room về AVAILABLE nếu không có đơn nào khác đang ở trong phòng đó.
+ * Tự động chuyển CONFIRMED -> COMPLETED nếu đã qua 12:00 trưa ngày trả phòng (giờ VN, UTC+7).
+ * Vì checkOutDate từ chuỗi YYYY-MM-DD lưu ở 00:00 UTC (07:00 VN), 12:00 VN tương ứng +5 giờ UTC.
  */
-async function autoCheckOut() {
+export async function autoCheckOut(filter?: {
+  userId?: string;
+  bookingId?: string;
+}): Promise<number> {
   try {
-    const now = new Date();
+    const CHECKOUT_UTC_OFFSET_MS = 5 * 60 * 60 * 1000;
+    const checkoutThreshold = new Date(Date.now() - CHECKOUT_UTC_OFFSET_MS);
 
-    // 1. Tìm các booking hết hạn
-    const expiredBookings = await prisma.booking.findMany({
+    const result = await prisma.booking.updateMany({
       where: {
         status: 'CONFIRMED',
-        checkOutDate: { lt: now }
+        checkOutDate: { lte: checkoutThreshold },
+        ...(filter?.userId ? { userId: filter.userId } : {}),
+        ...(filter?.bookingId ? { id: filter.bookingId } : {}),
       },
-      include: {
-        room: true
-      }
+      data: { status: 'COMPLETED' },
     });
 
-    if (expiredBookings.length === 0) return;
+    if (result.count > 0) {
+      console.log(`[Job] Đã tự động chuyển ${result.count} booking quá giờ trả phòng (12:00 VN) sang COMPLETED.`);
+    }
 
-    console.log(`[Job] Tìm thấy ${expiredBookings.length} booking cần hoàn tất.`);
-
-    // 2. Cập nhật booking sang COMPLETED trong 1 transaction
-    await prisma.$transaction(async (tx) => {
-      const bookingIds = expiredBookings.map(b => b.id);
-      
-      await tx.booking.updateMany({
-        where: { id: { in: bookingIds } },
-        data: { status: 'COMPLETED' }
-      });
-
-      // 3. Xử lý trạng thái phòng
-      const affectedRoomIds = Array.from(new Set(expiredBookings.map(b => b.roomId)));
-
-      for (const roomId of affectedRoomIds) {
-        // Kiểm tra xem phòng này có đơn nào khác đang trong thời gian ở không
-        const activeBooking = await tx.booking.findFirst({
-          where: {
-            roomId,
-            status: 'CONFIRMED',
-            checkInDate: { lte: now },
-            checkOutDate: { gte: now }
-          }
-        });
-
-        // Nếu không có ai đang ở, giải phóng phòng
-        if (!activeBooking) {
-          await tx.room.update({
-            where: { id: roomId },
-            data: { status: 'AVAILABLE' }
-          });
-          console.log(`[Job] Giải phóng phòng ID: ${roomId}`);
-        }
-      }
-    });
-
-    console.log('[Job] Hoàn tất quét checkout tự động.');
+    return result.count;
   } catch (error) {
     console.error('[Job Error] Lỗi khi xử lý checkout tự động:', error);
+    return 0;
   }
 }
 
 /**
- * Tự động hủy các booking ở trạng thái AWAITING_PAYMENT nếu đã quá thời gian chờ thanh toán (hold time)
+ * Tự động hủy các booking ở trạng thái AWAITING_PAYMENT nếu đã quá thời gian chờ thanh toán 10 phút.
+ * Có thể truyền filter để hủy theo userId, bookingId hoặc roomId khi đọc/tạo dữ liệu.
  */
-async function autoCancelUnpaidBookings() {
+export async function cancelExpiredUnpaidBookings(filter?: {
+  userId?: string;
+  bookingId?: string;
+  roomId?: string;
+}): Promise<number> {
   try {
-    const now = new Date();
-    // Ở môi trường development: giữ phòng 2 phút. Production: giữ phòng 10 phút.
-    const holdTimeMinutes = process.env.NODE_ENV === 'development' ? 2 : 10;
-    const holdThreshold = new Date(now.getTime() - holdTimeMinutes * 60 * 1000);
+    const holdThreshold = new Date(Date.now() - BOOKING_HOLD_TIME_MS);
 
-    // 1. Tìm các booking chờ thanh toán đã quá hạn
-    const expiredBookings = await prisma.booking.findMany({
+    const result = await prisma.booking.updateMany({
       where: {
         status: 'AWAITING_PAYMENT',
-        createdAt: { lt: holdThreshold }
-      },
-      select: { id: true, roomId: true }
-    });
-
-    if (expiredBookings.length === 0) return;
-
-    console.log(`[Job] Tìm thấy ${expiredBookings.length} đơn đặt phòng chờ thanh toán đã quá hạn.`);
-
-    // 2. Cập nhật trạng thái các booking này sang CANCELLED
-    await prisma.booking.updateMany({
-      where: {
-        id: { in: expiredBookings.map(b => b.id) }
+        createdAt: { lte: holdThreshold },
+        ...(filter?.userId ? { userId: filter.userId } : {}),
+        ...(filter?.bookingId ? { id: filter.bookingId } : {}),
+        ...(filter?.roomId ? { roomId: filter.roomId } : {}),
       },
       data: {
-        status: 'CANCELLED'
-      }
+        status: 'CANCELLED',
+      },
     });
 
-    console.log(`[Job] Đã tự động hủy thành công ${expiredBookings.length} đơn đặt phòng quá hạn thanh toán.`);
+    if (result.count > 0) {
+      console.log(`[Job] Đã tự động hủy ${result.count} đơn đặt phòng quá hạn thanh toán (${BOOKING_HOLD_TIME_MINUTES} phút).`);
+    }
+
+    return result.count;
   } catch (error) {
     console.error('[Job Error] Lỗi khi tự động hủy đơn chờ thanh toán:', error);
+    return 0;
+  }
+}
+
+/**
+ * Tự động hủy các đơn VietQR đang AWAITING_CONFIRMATION nếu Admin không xác nhận quá hạn
+ * và tự động tạo RefundRequest (PENDING) để hoàn tiền về Ví LuxStay cho khách.
+ */
+export async function cancelExpiredAwaitingConfirmationBookings(filter?: {
+  userId?: string;
+  bookingId?: string;
+  roomId?: string;
+}): Promise<number> {
+  try {
+    const threshold = new Date(Date.now() - ADMIN_CONFIRM_TIMEOUT_MS);
+
+    const candidates = await prisma.booking.findMany({
+      where: {
+        status: 'AWAITING_CONFIRMATION',
+        paymentMethod: 'VIETQR',
+        ...(filter?.userId ? { userId: filter.userId } : {}),
+        ...(filter?.bookingId ? { id: filter.bookingId } : {}),
+        ...(filter?.roomId ? { roomId: filter.roomId } : {}),
+        OR: [
+          { payment: { is: { submittedAt: { lte: threshold } } } },
+          { payment: { is: { submittedAt: null, updatedAt: { lte: threshold } } } },
+          { payment: { is: null }, updatedAt: { lte: threshold } },
+        ],
+      },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        room: { select: { name: true } },
+      },
+    });
+
+    if (candidates.length === 0) return 0;
+
+    let cancelledCount = 0;
+
+    for (const booking of candidates) {
+      const didCancel = await prisma.$transaction(async (tx) => {
+        const claim = await tx.booking.updateMany({
+          where: { id: booking.id, status: 'AWAITING_CONFIRMATION' },
+          data: { status: 'CANCELLED' },
+        });
+
+        if (claim.count === 0) return false;
+
+        await tx.payment.updateMany({
+          where: { bookingId: booking.id },
+          data: { status: 'REFUND_REQUIRED' },
+        });
+
+        await tx.refundRequest.upsert({
+          where: { bookingId: booking.id },
+          create: {
+            bookingId: booking.id,
+            userId: booking.userId,
+            amount: booking.totalPrice,
+            reason: `Quá thời gian chờ Admin xác nhận thanh toán VietQR (${ADMIN_CONFIRM_TIMEOUT_MINUTES} phút)`,
+            status: 'PENDING',
+          },
+          update: {},
+        });
+
+        return true;
+      });
+
+      if (!didCancel) continue;
+      cancelledCount++;
+
+      const shortCode = booking.id.slice(0, 8).toUpperCase();
+      const formattedAmount = Number(booking.totalPrice).toLocaleString('vi-VN');
+
+      void createNotification(
+        booking.userId,
+        'Đơn quá hạn xác nhận — Đã tạo yêu cầu hoàn tiền',
+        `Đơn #${shortCode} (${booking.room.name}) đã tự hủy vì quá ${ADMIN_CONFIRM_TIMEOUT_MINUTES} phút chờ Admin xác nhận VietQR. Yêu cầu hoàn ${formattedAmount}đ về Ví LuxStay đã được gửi tới Admin.`,
+        'REFUND'
+      );
+
+      void notifyAdmins(
+        'Yêu cầu hoàn tiền mới (Quá hạn duyệt VietQR)',
+        `Đơn #${shortCode} của ${booking.user.name} (${formattedAmount}đ) đã tự hủy do quá ${ADMIN_CONFIRM_TIMEOUT_MINUTES} phút chưa xác nhận và đang chờ hoàn về Ví LuxStay.`,
+        'REFUND'
+      );
+
+      sendAdminTimeoutRefundEmail(booking.user.email, booking.user.name, {
+        bookingId: booking.id,
+        roomName: booking.room.name,
+        amount: formattedAmount,
+        timeoutMinutes: ADMIN_CONFIRM_TIMEOUT_MINUTES,
+      }).catch(console.error);
+    }
+
+    if (cancelledCount > 0) {
+      console.log(`[Job] Đã tự động hủy ${cancelledCount} đơn VietQR quá hạn duyệt và tạo yêu cầu hoàn tiền.`);
+    }
+
+    return cancelledCount;
+  } catch (error) {
+    console.error('[Job Error] Lỗi khi tự động hủy đơn chờ xác nhận VietQR:', error);
+    return 0;
   }
 }

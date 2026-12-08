@@ -112,7 +112,7 @@ export async function sendPasswordResetEmail(
       <div class="code">${token}</div>
     </div>
     <p class="text">Nhập mã này vào ứng dụng để đặt lại mật khẩu của bạn.</p>
-    <p class="warning">⏰ Mã xác thực sẽ hết hạn sau <strong>1 giờ</strong>.</p>
+    <p class="warning">⏰ Mã xác thực sẽ hết hạn sau <strong>15 phút</strong>.</p>
     <p class="warning">Nếu bạn không yêu cầu, hãy bỏ qua email này. Mật khẩu của bạn sẽ không thay đổi.</p>
   `);
 
@@ -161,6 +161,135 @@ export async function sendBookingConfirmationEmail(
     from: env.EMAIL_FROM,
     to,
     subject: `✦ LuxStay — Xác nhận đặt phòng #${booking.id.slice(-8).toUpperCase()}`,
+    html,
+  });
+}
+
+/**
+ * Gửi email thông báo đơn VietQR tự hủy do quá hạn Admin duyệt & đã tạo yêu cầu hoàn tiền
+ */
+export async function sendAdminTimeoutRefundEmail(
+  to: string,
+  name: string,
+  info: {
+    bookingId: string;
+    roomName: string;
+    amount: string;
+    timeoutMinutes: number;
+  }
+): Promise<void> {
+  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const html = baseTemplate(`
+    <p class="title">Đơn đặt phòng đã hủy & chuyển sang hoàn tiền</p>
+    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">
+      Đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) thanh toán qua VietQR đã quá thời gian chờ xác nhận (${info.timeoutMinutes} phút) nên hệ thống đã tự động hủy đơn để giải phóng phòng.
+    </p>
+    <div class="code-box">
+      <div style="font-size: 13px; color: #6B7280; margin-bottom: 6px;">SỐ TIỀN YÊU CẦU HOÀN VỀ VÍ LUXSTAY</div>
+      <div class="code" style="font-size: 26px; letter-spacing: 1px;">${info.amount}đ</div>
+    </div>
+    <p class="text">
+      Yêu cầu hoàn tiền đã được gửi tự động tới Quản trị viên. Bạn có thể vào mục <strong>Tra cứu đặt phòng</strong> trên website để theo dõi trạng thái hoặc tải lên ảnh biên lai chuyển khoản để Admin đối soát nhanh hơn.
+    </p>
+  `);
+
+  await transporter.sendMail({
+    from: env.EMAIL_FROM,
+    to,
+    subject: `✦ LuxStay — Thông báo hủy đơn & hoàn tiền #${shortCode}`,
+    html,
+  });
+}
+
+/**
+ * Gửi email thông báo kết quả xử lý hoàn tiền về Ví LuxStay
+ */
+export async function sendRefundResultEmail(
+  to: string,
+  name: string,
+  info: {
+    bookingId: string;
+    roomName: string;
+    amount: string;
+    status: 'REFUNDED' | 'REJECTED';
+    adminNote?: string | null;
+    newBalance?: string;
+  }
+): Promise<void> {
+  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const isRefunded = info.status === 'REFUNDED';
+
+  const html = baseTemplate(
+    isRefunded
+      ? `
+    <p class="title">Hoàn tiền về Ví LuxStay thành công! 💰</p>
+    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">
+      Quản trị viên đã xác nhận giao dịch và hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) vào <strong>Ví LuxStay</strong> của bạn.
+    </p>
+    <div class="code-box">
+      <div style="font-size: 13px; color: #6B7280; margin-bottom: 6px;">SỐ TIỀN ĐÃ HOÀN</div>
+      <div class="code" style="font-size: 26px; letter-spacing: 1px; color: #059669;">+${info.amount}đ</div>
+      ${info.newBalance ? `<div style="font-size: 14px; color: #4B5563; margin-top: 8px;">Số dư ví hiện tại: <strong>${info.newBalance}đ</strong></div>` : ''}
+    </div>
+    ${info.adminNote ? `<p class="text">Ghi chú từ Quản trị viên: <em>${info.adminNote}</em></p>` : ''}
+    <p class="text">Bạn có thể dùng số dư Ví LuxStay để thanh toán ngay cho lần đặt phòng tiếp theo.</p>
+  `
+      : `
+    <p class="title">Yêu cầu hoàn tiền chưa được duyệt</p>
+    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">
+      Yêu cầu hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) đã bị từ chối sau khi đối soát.
+    </p>
+    ${info.adminNote ? `<div class="code-box" style="text-align:left;"><div style="font-size:12px;color:#6B7280;margin-bottom:4px;">LÝ DO TỪ QUẢN TRỊ VIÊN</div><div style="font-size:15px;color:#DC2626;font-weight:600;">${info.adminNote}</div></div>` : ''}
+    <p class="text">Nếu có nhầm lẫn, bạn có thể vào mục <strong>Tra cứu đặt phòng</strong> để bổ sung ảnh biên lai chuyển khoản và gửi lại yêu cầu.</p>
+  `
+  );
+
+  await transporter.sendMail({
+    from: env.EMAIL_FROM,
+    to,
+    subject: isRefunded
+      ? `✦ LuxStay — Hoàn tiền thành công đơn #${shortCode}`
+      : `✦ LuxStay — Kết quả yêu cầu hoàn tiền #${shortCode}`,
+    html,
+  });
+}
+
+/**
+ * Gửi email OTP xác nhận thanh toán bằng Ví LuxStay
+ */
+export async function sendWalletPaymentOtpEmail(
+  to: string,
+  name: string,
+  info: {
+    bookingId: string;
+    roomName: string;
+    amount: string;
+    otp: string;
+    expiresMinutes: number;
+  }
+): Promise<void> {
+  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const html = baseTemplate(`
+    <p class="title">Mã OTP xác nhận thanh toán Ví LuxStay 🔐</p>
+    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">
+      Bạn vừa yêu cầu thanh toán đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) với số tiền <strong>${info.amount}đ</strong> bằng số dư <strong>Ví LuxStay</strong>.
+    </p>
+    <div class="code-box">
+      <div style="font-size: 13px; color: #6B7280; margin-bottom: 8px;">MÃ XÁC NHẬN THANH TOÁN (OTP)</div>
+      <div class="code">${info.otp}</div>
+    </div>
+    <p class="warning">⏰ Mã OTP có hiệu lực trong <strong>${info.expiresMinutes} phút</strong> và chỉ sử dụng 1 lần.</p>
+    <p class="warning">Tuyệt đối không chia sẻ mã này cho bất kỳ ai. Nếu bạn không thực hiện giao dịch này, vui lòng bỏ qua email và đổi mật khẩu ngay.</p>
+  `);
+
+  await transporter.sendMail({
+    from: env.EMAIL_FROM,
+    to,
+    subject: `✦ LuxStay — Mã OTP thanh toán đơn #${shortCode}`,
     html,
   });
 }

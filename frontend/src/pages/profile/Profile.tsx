@@ -11,6 +11,7 @@ import {
   FaSignOutAlt,
   FaChevronRight,
   FaShieldAlt,
+  FaWallet,
 } from 'react-icons/fa';
 import { useAuth } from '../../hooks/useAuth';
 import { PageHeader } from '../../components/layout/PageHeader';
@@ -39,6 +40,7 @@ export const Profile: React.FC = () => {
     {
       title: 'Tùy chọn & Tiện ích',
       items: [
+        { to: '/profile/wallet', icon: <FaWallet color="#D97706" />, label: 'Ví LuxStay & Số dư hoàn tiền' },
         { to: '/profile/notifications', icon: <FaBell color="#3B82F6" />, label: 'Trung tâm thông báo' },
         { to: '/profile/payment-methods', icon: <FaCreditCard color="#10B981" />, label: 'Phương thức thanh toán' },
       ],

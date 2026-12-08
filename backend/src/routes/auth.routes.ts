@@ -17,6 +17,7 @@ import { validate } from '../middlewares/validation.middleware';
 import {
   registerSchema,
   loginSchema,
+  verifyEmailSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
   changePasswordSchema,
@@ -28,7 +29,7 @@ const router = Router();
 // ── Public routes ──────────────────────────────
 router.post('/register',         validate(z.object({ body: registerSchema })),         register);
 router.post('/login',            validate(z.object({ body: loginSchema })),             login);
-router.get('/verify-email',      verifyEmail);
+router.get('/verify-email',      validate(z.object({ query: verifyEmailSchema })), verifyEmail);
 router.post('/resend-verification', resendVerification);
 router.post('/forgot-password',  validate(z.object({ body: forgotPasswordSchema })),   forgotPassword);
 router.post('/reset-password',   validate(z.object({ body: resetPasswordSchema })),    resetPassword);

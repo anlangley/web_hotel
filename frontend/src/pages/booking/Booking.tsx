@@ -81,10 +81,31 @@ export const Booking: React.FC = () => {
     return Math.max(1, Math.round(diff));
   };
 
+  const isWeekendRange = (startStr: string, endStr: string) => {
+    const start = new Date(startStr);
+    const end = new Date(endStr);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
+    start.setHours(0, 0, 0, 0);
+    end.setHours(0, 0, 0, 0);
+    const cur = new Date(start);
+    while (cur < end) {
+      const day = cur.getDay();
+      if (day === 0 || day === 6) return true;
+      cur.setDate(cur.getDate() + 1);
+    }
+    return false;
+  };
+
   const nights = calculateNights();
   const pricePerNight = Number(room?.pricePerNight) || 0;
   const subtotal = pricePerNight * nights * roomsCount;
-  const discountAmount = appliedVoucher ? subtotal * appliedVoucher.discount : 0;
+  const isWeekendStay = isWeekendRange(startDate, endDate);
+  const effectiveDiscountRate = appliedVoucher
+    ? appliedVoucher.discount
+    : isWeekendStay
+    ? 0.3
+    : 0;
+  const discountAmount = subtotal * effectiveDiscountRate;
 
   const handleApplyVoucher = async () => {
     if (!voucherCodeInput.trim()) return;
@@ -130,7 +151,7 @@ export const Booking: React.FC = () => {
         roomsCount,
         specialRequest,
         voucherCode: appliedVoucher?.code || undefined,
-        discountAmount: discountAmount || undefined,
+        useWeekendDiscount: !appliedVoucher && isWeekendStay,
       };
 
       const res = await apiClient.post('/bookings', payload);
@@ -341,7 +362,7 @@ export const Booking: React.FC = () => {
             {appliedVoucher && (
               <div className="applied-voucher-banner">
                 <span>
-                  <FaCheck /> Đã áp dụng mã ưu đãi <strong>{appliedVoucher.code}</strong> (-{appliedVoucher.discount}%)
+                  <FaCheck /> Đã áp dụng mã ưu đãi <strong>{appliedVoucher.code}</strong> (-{Math.round(appliedVoucher.discount * 100)}%)
                 </span>
                 <button
                   type="button"
@@ -350,6 +371,14 @@ export const Booking: React.FC = () => {
                 >
                   Xóa
                 </button>
+              </div>
+            )}
+
+            {!appliedVoucher && isWeekendStay && (
+              <div className="applied-voucher-banner" style={{ marginTop: '10px' }}>
+                <span>
+                  <FaCheck /> Đang tự động áp dụng <strong>Ưu đãi cuối tuần (-30%)</strong>. Nhập mã voucher nếu muốn dùng mã khác.
+                </span>
               </div>
             )}
           </Card>
@@ -362,7 +391,7 @@ export const Booking: React.FC = () => {
             nightCount={nights}
             roomsCount={roomsCount}
             discountAmount={discountAmount}
-            voucherCode={appliedVoucher?.code}
+            voucherCode={appliedVoucher?.code || (isWeekendStay ? 'ƯU ĐÃI CUỐI TUẦN 30%' : undefined)}
           />
 
           <div style={{ marginTop: '24px' }}>

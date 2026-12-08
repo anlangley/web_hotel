@@ -10,6 +10,7 @@ import {
   FaPhoneAlt,
   FaChevronDown,
   FaCrown,
+  FaWallet,
 } from 'react-icons/fa';
 import { useAuth } from '../../hooks/useAuth';
 import { Button } from '../ui/Button';
@@ -131,6 +132,9 @@ export const Header: React.FC = () => {
 
                     <Link to="/profile" className="dropdown-item">
                       <FaUser className="item-icon" /> Hồ sơ cá nhân
+                    </Link>
+                    <Link to="/profile/wallet" className="dropdown-item">
+                      <FaWallet className="item-icon" /> Ví LuxStay
                     </Link>
                     <Link to="/history" className="dropdown-item">
                       <FaHistory className="item-icon" /> Lịch sử đặt phòng

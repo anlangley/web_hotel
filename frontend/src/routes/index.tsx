@@ -30,6 +30,7 @@ import { EditProfile } from '../pages/profile/EditProfile';
 import { Favorites } from '../pages/profile/Favorites';
 import { NotificationCenter } from '../pages/profile/NotificationCenter';
 import { PaymentMethods } from '../pages/profile/PaymentMethods';
+import { Wallet } from '../pages/profile/Wallet';
 import { Help } from '../pages/profile/Help';
 import { About } from '../pages/profile/About';
 
@@ -38,6 +39,7 @@ import { Dashboard } from '../pages/admin/Dashboard';
 import { AdminRooms } from '../pages/admin/AdminRooms';
 import { AddRoom } from '../pages/admin/AddRoom';
 import { AdminBookings } from '../pages/admin/AdminBookings';
+import { AdminRefunds } from '../pages/admin/AdminRefunds';
 import { AdminUsers } from '../pages/admin/AdminUsers';
 import { AdminVouchers } from '../pages/admin/AdminVouchers';
 
@@ -113,6 +115,14 @@ export const AppRoutes: React.FC = () => {
           }
         />
         <Route
+          path="/profile/wallet"
+          element={
+            <ProtectedRoute>
+              <Wallet />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/change-password"
           element={
             <ProtectedRoute>
@@ -149,6 +159,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="rooms" element={<AdminRooms />} />
         <Route path="rooms/add" element={<AddRoom />} />
         <Route path="bookings" element={<AdminBookings />} />
+        <Route path="refunds" element={<AdminRefunds />} />
         <Route path="users" element={<AdminUsers />} />
         <Route path="vouchers" element={<AdminVouchers />} />
       </Route>

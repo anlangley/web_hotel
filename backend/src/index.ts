@@ -20,6 +20,8 @@ import uploadRoutes from './routes/upload.routes';
 import favoritesRoutes from './routes/favorites.routes';
 import notificationRoutes from './routes/notifications.routes';
 import vouchersRoutes from './routes/vouchers.routes';
+import walletRoutes from './routes/wallet.routes';
+import refundsRoutes from './routes/refunds.routes';
 import { initJobs } from './jobs/booking.jobs';
 
 // ══════════════════════════════════════════════
@@ -60,6 +62,11 @@ const authLimiter = rateLimit({
 });
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/forgot-password', authLimiter);
+app.use('/api/auth/reset-password', authLimiter);
+app.use('/api/auth/resend-verification', authLimiter);
+app.use('/api/payments/wallet/request-otp', authLimiter);
+app.use('/api/payments/wallet/pay', authLimiter);
 
 // ─── Body Parsers ─────────────────────────────
 app.use(express.json({ limit: '10mb' }));
@@ -94,6 +101,8 @@ app.use('/api/upload', uploadRoutes);
 app.use('/api/favorites', favoritesRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/vouchers', vouchersRoutes);
+app.use('/api/wallet', walletRoutes);
+app.use('/api/refunds', refundsRoutes);
 
 // ── 404 Handler ───────────────────────────────
 app.use((_req, res) => {

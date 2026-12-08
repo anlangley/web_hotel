@@ -9,6 +9,7 @@ import {
   FaSignOutAlt,
   FaArrowLeft,
   FaHotel,
+  FaUndoAlt,
 } from 'react-icons/fa';
 import { useAuth } from '../../hooks/useAuth';
 import './Sidebar.css';
@@ -26,6 +27,7 @@ export const Sidebar: React.FC = () => {
     { to: '/admin', label: 'Bảng điều khiển', icon: <FaChartPie />, end: true },
     { to: '/admin/rooms', label: 'Quản lý phòng', icon: <FaBed /> },
     { to: '/admin/bookings', label: 'Quản lý đặt phòng', icon: <FaCalendarCheck /> },
+    { to: '/admin/refunds', label: 'Yêu cầu hoàn tiền', icon: <FaUndoAlt /> },
     { to: '/admin/users', label: 'Quản lý người dùng', icon: <FaUsers /> },
     { to: '/admin/vouchers', label: 'Mã giảm giá', icon: <FaTicketAlt /> },
   ];

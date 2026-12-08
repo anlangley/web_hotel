@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { FaCalendarCheck, FaSearch } from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { Card } from '../../components/ui/Card';
+import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { PriceTag } from '../../components/ui/PriceTag';
 import { Skeleton } from '../../components/feedback/Skeleton';
@@ -10,6 +12,7 @@ import './Admin.css';
 const STATUS_FILTERS = [
   { value: '', label: 'Tất cả trạng thái' },
   { value: 'AWAITING_PAYMENT', label: 'Chờ thanh toán' },
+  { value: 'AWAITING_CONFIRMATION', label: 'Chờ xác nhận' },
   { value: 'CONFIRMED', label: 'Đã xác nhận' },
   { value: 'COMPLETED', label: 'Đã hoàn thành' },
   { value: 'CANCELLED', label: 'Đã hủy' },
@@ -21,6 +24,10 @@ export const AdminBookings: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [cancelConfirmBooking, setCancelConfirmBooking] = useState<any | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
 
   useEffect(() => {
     fetchBookings();
@@ -41,22 +48,71 @@ export const AdminBookings: React.FC = () => {
     }
   };
 
-  const handleUpdateStatus = async (bookingId: string, newStatus: string) => {
+  const submitStatusUpdate = async (
+    bookingId: string,
+    newStatus: string,
+    reason?: string
+  ) => {
     setUpdatingId(bookingId);
+    setErrorMsg('');
+    setSuccessMsg('');
     try {
       const res = await apiClient.put(`/bookings/${bookingId}/status`, {
         status: newStatus,
+        ...(reason ? { reason } : {}),
       });
       if (res.data?.success) {
-        setBookings((prev) =>
-          prev.map((b) => (b.id === bookingId ? { ...b, status: newStatus } : b))
-        );
+        const updatedBooking = res.data.data?.booking;
+        if (res.data.data?.autoRefunded) {
+          setSuccessMsg(
+            res.data.message ||
+              'Đã hủy đơn và tự động hoàn 100% tiền về Ví LuxStay của khách hàng.'
+          );
+        }
+        setBookings((prev) => {
+          const merged = prev.map((b) =>
+            b.id === bookingId
+              ? {
+                  ...b,
+                  ...(updatedBooking || {}),
+                  status: updatedBooking?.status || newStatus,
+                  paymentStatus:
+                    updatedBooking?.paymentStatus ||
+                    (newStatus === 'CONFIRMED' ? 'PAID' : b.paymentStatus),
+                }
+              : b
+          );
+          return statusFilter
+            ? merged.filter((b) => b.status === statusFilter)
+            : merged;
+        });
+        setCancelConfirmBooking(null);
+        setCancelReason('');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating status:', err);
+      setErrorMsg(
+        err?.response?.data?.message || 'Không thể cập nhật trạng thái đơn đặt phòng.'
+      );
     } finally {
       setUpdatingId(null);
     }
+  };
+
+  const handleUpdateStatus = async (bookingId: string, newStatus: string) => {
+    const target = bookings.find((b) => b.id === bookingId);
+    if (
+      newStatus === 'CANCELLED' &&
+      target?.status === 'CONFIRMED' &&
+      target?.paymentStatus === 'PAID'
+    ) {
+      setCancelConfirmBooking(target);
+      setCancelReason('');
+      setErrorMsg('');
+      return;
+    }
+
+    await submitStatusUpdate(bookingId, newStatus);
   };
 
   const filtered = bookings.filter((b) => {
@@ -76,6 +132,38 @@ export const AdminBookings: React.FC = () => {
           <p className="admin-page-subtitle">Theo dõi và cập nhật trạng thái đơn đặt phòng của khách hàng</p>
         </div>
       </div>
+
+      {errorMsg && (
+        <div
+          style={{
+            padding: '12px 16px',
+            borderRadius: 'var(--radius-md)',
+            marginBottom: '18px',
+            fontWeight: 600,
+            backgroundColor: '#FEF2F2',
+            color: '#991B1B',
+            border: '1px solid #FECACA',
+          }}
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {successMsg && (
+        <div
+          style={{
+            padding: '12px 16px',
+            borderRadius: 'var(--radius-md)',
+            marginBottom: '18px',
+            fontWeight: 600,
+            backgroundColor: '#ECFDF5',
+            color: '#065F46',
+            border: '1px solid #A7F3D0',
+          }}
+        >
+          {successMsg}
+        </div>
+      )}
 
       <div className="admin-toolbar">
         <div className="admin-search-wrap">
@@ -160,6 +248,11 @@ export const AdminBookings: React.FC = () => {
                     </td>
                     <td>
                       <StatusBadge status={b.paymentStatus || 'UNPAID'} />
+                      {b.paymentMethod === 'VIETQR' && (
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px', fontFamily: 'monospace' }}>
+                          CK: LUX{b.id.slice(-6).toUpperCase()}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <StatusBadge status={b.status} />
@@ -172,6 +265,7 @@ export const AdminBookings: React.FC = () => {
                         className="admin-status-dropdown"
                       >
                         <option value="AWAITING_PAYMENT">Chờ thanh toán</option>
+                        <option value="AWAITING_CONFIRMATION">Chờ xác nhận</option>
                         <option value="CONFIRMED">Xác nhận đơn</option>
                         <option value="COMPLETED">Đã hoàn thành</option>
                         <option value="CANCELLED">Hủy đơn</option>
@@ -184,6 +278,92 @@ export const AdminBookings: React.FC = () => {
           </table>
         </div>
       </Card>
+
+      {/* Modal xác nhận hủy đơn đã thanh toán → tự hoàn 100% về Ví LuxStay */}
+      <Modal
+        isOpen={!!cancelConfirmBooking}
+        onClose={() => setCancelConfirmBooking(null)}
+        title="Xác Nhận Hủy Đơn & Hoàn Tiền Về Ví"
+        maxWidth="480px"
+      >
+        {cancelConfirmBooking && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitStatusUpdate(
+                cancelConfirmBooking.id,
+                'CANCELLED',
+                cancelReason.trim() || undefined
+              );
+            }}
+          >
+            <div
+              style={{
+                background: '#FFFBEB',
+                border: '1px solid #FDE68A',
+                color: '#92400E',
+                borderRadius: 'var(--radius-md)',
+                padding: '12px 16px',
+                marginBottom: '16px',
+                fontSize: '0.9rem',
+                lineHeight: 1.5,
+              }}
+            >
+              Đơn <strong>#{cancelConfirmBooking.id.slice(0, 8).toUpperCase()}</strong> của{' '}
+              <strong>{cancelConfirmBooking.user?.name || 'Khách hàng'}</strong> đã được thanh toán.
+              Khi hủy đơn này, hệ thống sẽ <strong>tự động hoàn 100% số tiền (
+              {new Intl.NumberFormat('vi-VN').format(Number(cancelConfirmBooking.totalPrice || 0))} ₫)</strong>{' '}
+              vào <strong>Ví LuxStay</strong> của khách hàng ngay lập tức.
+            </div>
+
+            <div style={{ marginBottom: '18px' }}>
+              <label
+                style={{
+                  display: 'block',
+                  fontSize: '0.88rem',
+                  fontWeight: 600,
+                  marginBottom: '6px',
+                  color: 'var(--primary)',
+                }}
+              >
+                Lý do hủy đơn (gửi kèm thông báo & email cho khách)
+              </label>
+              <textarea
+                rows={3}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                maxLength={500}
+                placeholder="Ví dụ: Phòng bảo trì đột xuất, khách đề nghị hủy..."
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  border: '1px solid var(--border)',
+                  fontFamily: 'inherit',
+                  fontSize: '0.9rem',
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setCancelConfirmBooking(null)}
+              >
+                Quay lại
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                isLoading={updatingId === cancelConfirmBooking.id}
+              >
+                Xác nhận hủy & Hoàn 100% về Ví
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 };
