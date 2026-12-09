@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { getDashboardStats, getAllUsers, updateUserRole } from '../controllers/admin.controller';
+import { getAdminRooms } from '../controllers/rooms.controller';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware';
 
 const router = Router();
@@ -12,6 +13,12 @@ router.use(authenticate, requireAdmin);
  * @desc    Lấy thống kê dashboard
  */
 router.get('/stats', getDashboardStats);
+
+/**
+ * @route   GET /api/admin/rooms
+ * @desc    Lấy danh sách tất cả phòng cho Admin (bao gồm MAINTENANCE)
+ */
+router.get('/rooms', getAdminRooms);
 
 /**
  * @route   GET /api/admin/users

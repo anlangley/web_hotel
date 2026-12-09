@@ -199,7 +199,12 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
       return;
     }
 
-    const token = signToken({ userId: user.id, email: user.email, role: user.role as 'USER' | 'ADMIN' });
+    const token = signToken({
+      userId: user.id,
+      email: user.email,
+      role: user.role as 'USER' | 'ADMIN',
+      tokenVersion: user.tokenVersion,
+    });
 
     res.status(200).json({
       success: true,
@@ -252,6 +257,22 @@ export async function getMe(req: Request, res: Response, next: NextFunction): Pr
   }
 }
 
+const RESET_OTP_MAX_ATTEMPTS = 5;
+
+function hashResetOtp(email: string, otp: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(`${email.trim().toLowerCase()}:${otp.trim()}`)
+    .digest('hex');
+}
+
+function safeResetHashEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 /**
  * POST /api/auth/forgot-password
  * Gửi email reset mật khẩu
@@ -259,22 +280,28 @@ export async function getMe(req: Request, res: Response, next: NextFunction): Pr
 export async function forgotPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { email }: ForgotPasswordInput = req.body;
-    const user = await prisma.user.findUnique({ where: { email } });
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
     // Luôn trả thành công (anti-enumeration)
     const genericMsg = 'Nếu email tồn tại, chúng tôi đã gửi hướng dẫn đặt lại mật khẩu.';
 
     if (user) {
-      // Tạo mã OTP 6 số bằng crypto.randomInt
-      const resetPasswordToken = crypto.randomInt(100000, 1000000).toString();
+      // Tạo mã OTP 6 số bằng crypto.randomInt và lưu bản băm SHA-256
+      const resetOtp = crypto.randomInt(100000, 1000000).toString();
+      const resetPasswordToken = hashResetOtp(normalizedEmail, resetOtp);
       const resetPasswordExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 phút
 
       await prisma.user.update({
         where: { id: user.id },
-        data: { resetPasswordToken, resetPasswordExpiry },
+        data: {
+          resetPasswordToken,
+          resetPasswordExpiry,
+          resetPasswordAttempts: 0,
+        },
       });
 
-      sendPasswordResetEmail(email, user.name, resetPasswordToken).catch(console.error);
+      sendPasswordResetEmail(normalizedEmail, user.name, resetOtp).catch(console.error);
     }
 
     res.status(200).json({ success: true, message: genericMsg });
@@ -290,19 +317,65 @@ export async function forgotPassword(req: Request, res: Response, next: NextFunc
 export async function resetPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { email, token, password }: ResetPasswordInput = req.body;
+    const normalizedEmail = email.trim().toLowerCase();
 
-    const user = await prisma.user.findFirst({
-      where: {
-        email,
-        resetPasswordToken: token,
-        resetPasswordExpiry: { gt: new Date() },
+    const user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: {
+        id: true,
+        resetPasswordToken: true,
+        resetPasswordExpiry: true,
+        resetPasswordAttempts: true,
       },
     });
 
-    if (!user) {
+    if (
+      !user ||
+      !user.resetPasswordToken ||
+      !user.resetPasswordExpiry ||
+      user.resetPasswordExpiry <= new Date()
+    ) {
       res.status(400).json({
         success: false,
-        message: 'Link đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+        message: 'Mã xác thực đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+      });
+      return;
+    }
+
+    if (user.resetPasswordAttempts >= RESET_OTP_MAX_ATTEMPTS) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { resetPasswordToken: null, resetPasswordExpiry: null, resetPasswordAttempts: 0 },
+      });
+      res.status(400).json({
+        success: false,
+        message: 'Bạn đã nhập sai mã xác thực quá nhiều lần. Vui lòng yêu cầu mã mới.',
+      });
+      return;
+    }
+
+    const expectedHash = hashResetOtp(normalizedEmail, token);
+    if (!safeResetHashEqual(user.resetPasswordToken, expectedHash)) {
+      const nextAttempts = user.resetPasswordAttempts + 1;
+      if (nextAttempts >= RESET_OTP_MAX_ATTEMPTS) {
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { resetPasswordToken: null, resetPasswordExpiry: null, resetPasswordAttempts: 0 },
+        });
+        res.status(400).json({
+          success: false,
+          message: 'Bạn đã nhập sai mã xác thực quá 5 lần. Vui lòng yêu cầu mã mới.',
+        });
+        return;
+      }
+
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { resetPasswordAttempts: nextAttempts },
+      });
+      res.status(400).json({
+        success: false,
+        message: `Mã xác thực đặt lại mật khẩu không chính xác (còn ${RESET_OTP_MAX_ATTEMPTS - nextAttempts} lần thử)`,
       });
       return;
     }
@@ -313,8 +386,10 @@ export async function resetPassword(req: Request, res: Response, next: NextFunct
       where: { id: user.id },
       data: {
         passwordHash,
+        tokenVersion: { increment: 1 },
         resetPasswordToken: null,
         resetPasswordExpiry: null,
+        resetPasswordAttempts: 0,
       },
     });
 
@@ -350,12 +425,15 @@ export async function changePassword(req: Request, res: Response, next: NextFunc
       return;
     }
 
-    // Hash mật khẩu mới
+    // Hash mật khẩu mới và vô hiệu hóa mọi phiên JWT cũ
     const passwordHash = await bcrypt.hash(newPassword, 12);
 
     await prisma.user.update({
       where: { id: userId },
-      data: { passwordHash },
+      data: {
+        passwordHash,
+        tokenVersion: { increment: 1 },
+      },
     });
 
     res.status(200).json({

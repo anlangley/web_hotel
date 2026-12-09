@@ -325,6 +325,12 @@
   cursor: pointer;
 }
 
+.admin-actions-col {
+  width: 80px;
+  text-align: center !important;
+  white-space: nowrap;
+}
+
 @media (max-width: 768px) {
   .admin-form-grid {
     grid-template-columns: 1fr;

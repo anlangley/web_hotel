@@ -25,6 +25,14 @@ import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { ReviewModal } from '../../components/reviews/ReviewModal';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { normalizeImageUrl } from '../../utils/image';
+import {
+  TAX_RATE,
+  WEEKEND_DISCOUNT_RATE,
+  calculateNightsSafe,
+  formatLocalDate,
+  isWeekendRange,
+} from '../../utils/pricing';
 import './RoomDetail.css';
 
 export const RoomDetail: React.FC = () => {
@@ -48,21 +56,11 @@ export const RoomDetail: React.FC = () => {
   const dayAfter = new Date(today);
   dayAfter.setDate(dayAfter.getDate() + 2);
 
-  const formatDate = (d: Date) => d.toISOString().split('T')[0];
-
-  const [checkIn, setCheckIn] = useState(formatDate(tomorrow));
-  const [checkOut, setCheckOut] = useState(formatDate(dayAfter));
+  const [checkIn, setCheckIn] = useState(formatLocalDate(tomorrow));
+  const [checkOut, setCheckOut] = useState(formatLocalDate(dayAfter));
   const [guests, setGuests] = useState(2);
 
-  // Calculate nights
-  const calculateNights = () => {
-    const start = new Date(checkIn);
-    const end = new Date(checkOut);
-    const diff = (end.getTime() - start.getTime()) / (1000 * 3600 * 24);
-    return Math.max(1, Math.round(diff));
-  };
-
-  const nights = calculateNights();
+  const nights = calculateNightsSafe(checkIn, checkOut);
 
   useEffect(() => {
     if (!id) return;
@@ -103,11 +101,11 @@ export const RoomDetail: React.FC = () => {
 
   const fetchMyReview = async () => {
     try {
-      const res = await apiClient.get(`/reviews/my-review/${id}`);
+      const res = await apiClient.get(`/reviews/${id}/me`);
       if (res.data?.success) {
         setMyReview(res.data.data.review);
       }
-    } catch (err) {
+    } catch {
       // no review yet
     }
   };
@@ -206,9 +204,10 @@ export const RoomDetail: React.FC = () => {
   }
 
   const rawImages = room.images && room.images.length > 0 ? room.images : [{ url: '/images/room1.jpg' }];
-  const formattedImages: string[] = rawImages.map((img: any) =>
-    typeof img === 'string' ? img : img.url || '/images/room1.jpg'
-  );
+  const formattedImages: string[] = rawImages.map((img: any) => {
+    const rawUrl = typeof img === 'string' ? img : img.url || '/images/room1.jpg';
+    return normalizeImageUrl(rawUrl) || '/images/room1.jpg';
+  });
 
   // Guarantee at least 5 images for the luxury mosaic collage
   const galleryImages = [
@@ -238,7 +237,12 @@ export const RoomDetail: React.FC = () => {
   };
 
   const amenitiesList = getParsedAmenities();
-  const totalPrice = Number(room.pricePerNight) * nights;
+  const rawRoomSubtotal = Number(room.pricePerNight) * nights;
+  const isWeekendStay = isWeekendRange(checkIn, checkOut);
+  const weekendDiscountAmount = isWeekendStay ? rawRoomSubtotal * WEEKEND_DISCOUNT_RATE : 0;
+  const discountedSubtotal = rawRoomSubtotal - weekendDiscountAmount;
+  const estimatedTax = Math.round(discountedSubtotal * TAX_RATE);
+  const estimatedGrandTotal = Math.round(discountedSubtotal + estimatedTax);
 
   return (
     <div className="container room-detail-page">
@@ -389,6 +393,28 @@ export const RoomDetail: React.FC = () => {
                   <p>Túc trực 24/7 qua phím bấm gọi dịch vụ trên điện thoại phòng</p>
                 </div>
               </div>
+              <div className="policy-item">
+                <FaCheckCircle className="policy-icon" />
+                <div>
+                  <strong>Phương thức thanh toán áp dụng</strong>
+                  <p>
+                    {(() => {
+                      const methods: string[] =
+                        Array.isArray(room.allowedPaymentMethods) && room.allowedPaymentMethods.length > 0
+                          ? room.allowedPaymentMethods
+                          : ['VIETQR', 'WALLET'];
+                      const labels = methods.map((m) =>
+                        m === 'VIETQR'
+                          ? 'Chuyển khoản VietQR'
+                          : m === 'WALLET'
+                          ? 'Ví LuxStay'
+                          : 'Thanh toán tại lễ tân'
+                      );
+                      return `${labels.join(', ')}${methods.includes('CASH') ? '' : ' (Chỉ hỗ trợ thanh toán trực tuyến)'}`;
+                    })()}
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -425,7 +451,7 @@ export const RoomDetail: React.FC = () => {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div className="reviewer-avatar">
                           {rev.user?.avatarUrl ? (
-                            <img src={rev.user.avatarUrl} alt={rev.user.name} />
+                            <img src={normalizeImageUrl(rev.user.avatarUrl)} alt={rev.user.name} />
                           ) : (
                             <span>{(rev.user?.name || 'K')[0].toUpperCase()}</span>
                           )}
@@ -478,7 +504,7 @@ export const RoomDetail: React.FC = () => {
                   <input
                     type="date"
                     value={checkIn}
-                    min={formatDate(today)}
+                    min={formatLocalDate(today)}
                     onChange={(e) => setCheckIn(e.target.value)}
                   />
                 </div>
@@ -513,20 +539,24 @@ export const RoomDetail: React.FC = () => {
                   <span>
                     {new Intl.NumberFormat('vi-VN').format(room.pricePerNight)} ₫ x {nights} đêm
                   </span>
-                  <span>{new Intl.NumberFormat('vi-VN').format(totalPrice)} ₫</span>
+                  <span>{new Intl.NumberFormat('vi-VN').format(rawRoomSubtotal)} ₫</span>
                 </div>
+                {isWeekendStay && (
+                  <div className="calc-row">
+                    <span>Ưu đãi cuối tuần (30%)</span>
+                    <span style={{ color: 'var(--success)', fontWeight: 600 }}>
+                      -{new Intl.NumberFormat('vi-VN').format(weekendDiscountAmount)} ₫
+                    </span>
+                  </div>
+                )}
                 <div className="calc-row">
-                  <span>Phí dịch vụ & dọn phòng</span>
-                  <span style={{ color: 'var(--success)', fontWeight: 600 }}>Miễn phí</span>
-                </div>
-                <div className="calc-row">
-                  <span>Thuế VAT & Phí resort (8%)</span>
-                  <span>{new Intl.NumberFormat('vi-VN').format(Math.round(totalPrice * 0.08))} ₫</span>
+                  <span>Thuế & Phí dịch vụ (10%)</span>
+                  <span>{new Intl.NumberFormat('vi-VN').format(estimatedTax)} ₫</span>
                 </div>
                 <div className="calc-row total-row">
                   <span>Tổng tiền dự tính:</span>
                   <strong className="calc-total-val">
-                    {new Intl.NumberFormat('vi-VN').format(Math.round(totalPrice * 1.08))} ₫
+                    {new Intl.NumberFormat('vi-VN').format(estimatedGrandTotal)} ₫
                   </strong>
                 </div>
               </div>

@@ -8,6 +8,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { PriceTag } from '../../components/ui/PriceTag';
 import { Modal } from '../../components/ui/Modal';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { ActionMenu, type ActionMenuItem } from '../../components/admin/ActionMenu';
 import './Admin.css';
 
 interface AdminRefundItem {
@@ -209,7 +210,7 @@ export const AdminRefunds: React.FC = () => {
                 <th>Số tiền hoàn</th>
                 <th>Lý do & Biên lai</th>
                 <th>Trạng thái</th>
-                <th>Thao tác</th>
+                <th className="admin-actions-col">Thao tác</th>
               </tr>
             </thead>
             <tbody>
@@ -229,90 +230,101 @@ export const AdminRefunds: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filtered.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <div style={{ fontWeight: 700, fontFamily: 'monospace' }}>
-                        #{r.bookingId.slice(0, 8).toUpperCase()}
-                      </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--accent-dark)', fontWeight: 700, fontFamily: 'monospace' }}>
-                        CK: {r.transferCode}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{r.user?.name}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        {r.user?.email} {r.user?.phone ? `• ${r.user.phone}` : ''}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{r.booking?.room?.name}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        {new Date(r.createdAt).toLocaleString('vi-VN')}
-                      </div>
-                    </td>
-                    <td>
-                      <PriceTag price={r.amount} period="" size="sm" />
-                    </td>
-                    <td style={{ maxWidth: '260px' }}>
-                      <div style={{ fontSize: '0.83rem', color: 'var(--text-primary)' }}>{r.reason}</div>
-                      {r.proofImageUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setPreviewUrl(normalizeImageUrl(r.proofImageUrl))}
-                          style={{
-                            marginTop: '6px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            color: '#1D4ED8',
-                            background: '#EFF6FF',
-                            border: '1px solid #BFDBFE',
-                            borderRadius: '6px',
-                            padding: '3px 8px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <FaEye /> Xem ảnh biên lai
-                        </button>
-                      )}
-                      {r.adminNote && (
-                        <div style={{ marginTop: '4px', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                          Ghi chú: {r.adminNote}
+                filtered.map((r) => {
+                  const rowActions: ActionMenuItem[] = [];
+
+                  if (r.proofImageUrl) {
+                    rowActions.push({
+                      key: 'preview',
+                      label: 'Xem ảnh biên lai',
+                      icon: <FaEye />,
+                      onClick: () => setPreviewUrl(normalizeImageUrl(r.proofImageUrl)),
+                    });
+                  }
+
+                  if (r.status === 'PENDING') {
+                    rowActions.push({
+                      key: 'approve',
+                      label: 'Hoàn tiền về Ví LuxStay',
+                      icon: <FaCheck />,
+                      variant: 'success',
+                      onClick: () => openProcessModal(r, 'REFUNDED'),
+                    });
+                    rowActions.push({
+                      key: 'reject',
+                      label: 'Từ chối hoàn tiền',
+                      icon: <FaTimes />,
+                      variant: 'danger',
+                      dividerBefore: true,
+                      onClick: () => openProcessModal(r, 'REJECTED'),
+                    });
+                  }
+
+                  return (
+                    <tr key={r.id}>
+                      <td>
+                        <div style={{ fontWeight: 700, fontFamily: 'monospace' }}>
+                          #{r.bookingId.slice(0, 8).toUpperCase()}
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      <StatusBadge status={getBadgeStatus(r.status)} />
-                    </td>
-                    <td>
-                      {r.status === 'PENDING' ? (
-                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                          <Button
-                            size="sm"
-                            variant="accent"
-                            onClick={() => openProcessModal(r, 'REFUNDED')}
-                          >
-                            <FaCheck style={{ marginRight: '4px' }} /> Hoàn về Ví
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="danger"
-                            onClick={() => openProcessModal(r, 'REJECTED')}
-                          >
-                            <FaTimes style={{ marginRight: '4px' }} /> Từ chối
-                          </Button>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--accent-dark)', fontWeight: 700, fontFamily: 'monospace' }}>
+                          CK: {r.transferCode}
                         </div>
-                      ) : (
-                        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                          {r.processedAt ? new Date(r.processedAt).toLocaleString('vi-VN') : 'Đã xử lý'}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{r.user?.name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {r.user?.email} {r.user?.phone ? `• ${r.user.phone}` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 500 }}>{r.booking?.room?.name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {new Date(r.createdAt).toLocaleString('vi-VN')}
+                        </div>
+                      </td>
+                      <td>
+                        <PriceTag price={r.amount} period="" size="sm" />
+                      </td>
+                      <td style={{ maxWidth: '260px' }}>
+                        <div style={{ fontSize: '0.83rem', color: 'var(--text-primary)' }}>{r.reason}</div>
+                        {r.proofImageUrl && (
+                          <div
+                            style={{
+                              marginTop: '4px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '0.74rem',
+                              fontWeight: 600,
+                              color: '#1D4ED8',
+                            }}
+                          >
+                            <FaEye /> Đã đính kèm biên lai
+                          </div>
+                        )}
+                        {r.adminNote && (
+                          <div style={{ marginTop: '4px', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                            Ghi chú: {r.adminNote}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <StatusBadge status={getBadgeStatus(r.status)} />
+                        {r.status !== 'PENDING' && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                            {r.processedAt ? new Date(r.processedAt).toLocaleString('vi-VN') : 'Đã xử lý'}
+                          </div>
+                        )}
+                      </td>
+                      <td className="admin-actions-col">
+                        <ActionMenu
+                          items={rowActions}
+                          ariaLabel={`Thao tác hoàn tiền #${r.bookingId.slice(0, 8).toUpperCase()}`}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

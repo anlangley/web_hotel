@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import {
   FaCheckCircle,
@@ -35,33 +35,45 @@ interface VietQRData {
 
 const PAYMENT_METHODS = [
   {
-    id: 'vietqr',
+    id: 'vietqr' as const,
+    apiCode: 'VIETQR' as const,
     name: 'Chuyển khoản nhanh VietQR (MB Bank)',
     desc: 'Quét mã QR qua ứng dụng ngân hàng bất kỳ, hệ thống ghi nhận và Admin xác nhận thanh toán nhanh chóng.',
     badge: 'Khuyên Dùng',
     icon: <FaQrcode size={26} color="#005BAA" />,
   },
   {
-    id: 'wallet',
+    id: 'wallet' as const,
+    apiCode: 'WALLET' as const,
     name: 'Ví LuxStay',
     desc: 'Thanh toán tức thì bằng số dư hoàn tiền trong Ví LuxStay, đơn được xác nhận ngay không cần chờ duyệt.',
     badge: 'Tức Thì',
     icon: <FaWallet size={26} color="#D97706" />,
   },
   {
-    id: 'counter',
+    id: 'counter' as const,
+    apiCode: 'CASH' as const,
     name: 'Thanh toán khi nhận phòng tại quầy lễ tân',
-    desc: 'Giữ phòng đảm bảo, thanh toán bằng tiền mặt hoặc thẻ tại quầy khi làm thủ tục check-in.',
+    desc: 'Admin xác nhận giữ phòng trước; quý khách chưa cần thanh toán ngay và sẽ thanh toán khi đến nhận phòng.',
     badge: 'Linh Hoạt',
     icon: <FaMoneyBillWave size={26} color="#059669" />,
   },
-] as const;
+];
 
-function calcRemainingSeconds(createdAt?: string): number | null {
+function getAllowedMethodCodes(booking: any): string[] {
+  const raw = booking?.room?.allowedPaymentMethods;
+  if (Array.isArray(raw) && raw.length > 0) {
+    return raw.map((item: string) => String(item).toUpperCase());
+  }
+  return ['VIETQR', 'WALLET'];
+}
+
+function calcRemainingSeconds(createdAt?: string, serverOffsetMs = 0): number | null {
   if (!createdAt) return null;
   const createdMs = new Date(createdAt).getTime();
   if (Number.isNaN(createdMs)) return null;
-  return Math.max(0, Math.ceil((createdMs + BOOKING_HOLD_TIME_MS - Date.now()) / 1000));
+  const approxServerNow = Date.now() + serverOffsetMs;
+  return Math.max(0, Math.ceil((createdMs + BOOKING_HOLD_TIME_MS - approxServerNow) / 1000));
 }
 
 export const Payment: React.FC = () => {
@@ -88,8 +100,10 @@ export const Payment: React.FC = () => {
   const [isPaidSuccess, setIsPaidSuccess] = useState(false);
   const [copiedField, setCopiedField] = useState('');
 
-  // Countdown timer synced to booking.createdAt (10 minutes)
+  // Countdown timer synced to serverTime (10 minutes)
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
+  const expirySyncedRef = useRef(false);
 
   const fetchBooking = useCallback(
     async (silent = false) => {
@@ -102,9 +116,18 @@ export const Payment: React.FC = () => {
         const res = await apiClient.get(`/bookings/${bookingId}`);
         if (res.data?.success) {
           const fetched = res.data.data.booking;
+          let nextOffset = serverOffsetMs;
+          const serverTime = res.data.data?.serverTime;
+          if (serverTime) {
+            const serverMs = new Date(serverTime).getTime();
+            if (!Number.isNaN(serverMs)) {
+              nextOffset = serverMs - Date.now();
+              setServerOffsetMs(nextOffset);
+            }
+          }
           setBooking(fetched);
           if (fetched?.status === 'AWAITING_PAYMENT') {
-            setTimeLeft(calcRemainingSeconds(fetched.createdAt));
+            setTimeLeft(calcRemainingSeconds(fetched.createdAt, nextOffset));
           } else {
             setTimeLeft(null);
           }
@@ -137,6 +160,7 @@ export const Payment: React.FC = () => {
       navigate('/history');
       return;
     }
+    expirySyncedRef.current = false;
     void fetchBooking();
     void fetchWalletBalance();
   }, [bookingId, navigate, fetchBooking, fetchWalletBalance]);
@@ -144,32 +168,45 @@ export const Payment: React.FC = () => {
   useEffect(() => {
     if (booking?.status !== 'AWAITING_PAYMENT' || !booking?.createdAt) return;
 
-    const initialRemaining = calcRemainingSeconds(booking.createdAt);
+    const handleExpiredSync = () => {
+      setShowQRModal(false);
+      setShowOtpModal(false);
+      if (!expirySyncedRef.current) {
+        expirySyncedRef.current = true;
+        void fetchBooking(true);
+      }
+    };
+
+    const initialRemaining = calcRemainingSeconds(booking.createdAt, serverOffsetMs);
     if (initialRemaining === null) return;
 
     setTimeLeft(initialRemaining);
     if (initialRemaining <= 0) {
-      setShowQRModal(false);
-      setBooking((prev: any) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
-      void fetchBooking(true);
+      handleExpiredSync();
       return;
     }
 
     const timer = setInterval(() => {
-      const remaining = calcRemainingSeconds(booking.createdAt);
+      const remaining = calcRemainingSeconds(booking.createdAt, serverOffsetMs);
       if (remaining === null) return;
       setTimeLeft(remaining);
       if (remaining <= 0) {
         clearInterval(timer);
-        setShowQRModal(false);
-        setShowOtpModal(false);
-        setBooking((prev: any) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
-        void fetchBooking(true);
+        handleExpiredSync();
       }
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [booking?.id, booking?.status, booking?.createdAt, fetchBooking]);
+  }, [booking?.id, booking?.status, booking?.createdAt, serverOffsetMs, fetchBooking]);
+
+  useEffect(() => {
+    if (!booking) return;
+    const allowedCodes = getAllowedMethodCodes(booking);
+    const available = PAYMENT_METHODS.filter((m) => allowedCodes.includes(m.apiCode));
+    if (available.length > 0 && !available.some((m) => m.id === selectedMethod)) {
+      setSelectedMethod(available[0].id);
+    }
+  }, [booking, selectedMethod]);
 
   useEffect(() => {
     if (otpCooldown <= 0) return;
@@ -313,7 +350,11 @@ export const Payment: React.FC = () => {
     } catch (err: any) {
       const code = err?.response?.data?.code;
       setErrorMsg(err?.response?.data?.message || 'Không thể xử lý yêu cầu thanh toán. Vui lòng thử lại.');
-      if (code === 'BOOKING_EXPIRED' || code === 'INVALID_BOOKING_STATUS') {
+      if (
+        code === 'BOOKING_EXPIRED' ||
+        code === 'INVALID_BOOKING_STATUS' ||
+        code === 'PAYMENT_METHOD_NOT_ALLOWED'
+      ) {
         void fetchBooking(true);
       }
     } finally {
@@ -339,7 +380,11 @@ export const Payment: React.FC = () => {
     } catch (err: any) {
       const code = err?.response?.data?.code;
       setErrorMsg(err?.response?.data?.message || 'Không thể xác nhận chuyển khoản. Vui lòng thử lại.');
-      if (code === 'BOOKING_EXPIRED' || code === 'INVALID_BOOKING_STATUS') {
+      if (
+        code === 'BOOKING_EXPIRED' ||
+        code === 'INVALID_BOOKING_STATUS' ||
+        code === 'PAYMENT_METHOD_NOT_ALLOWED'
+      ) {
         setShowQRModal(false);
         void fetchBooking(true);
       }
@@ -403,7 +448,11 @@ export const Payment: React.FC = () => {
           </div>
 
           <span className="success-subtitle">
-            {selectedMethod === 'wallet' ? 'ĐÃ THANH TOÁN & XÁC NHẬN' : 'ĐÃ GHI NHẬN THANH TOÁN'}
+            {selectedMethod === 'wallet'
+              ? 'ĐÃ THANH TOÁN & XÁC NHẬN'
+              : selectedMethod === 'counter'
+              ? 'ĐÃ GHI NHẬN YÊU CẦU GIỮ PHÒNG'
+              : 'ĐÃ GHI NHẬN THANH TOÁN'}
           </span>
           <h2 className="success-title">Chào Mừng Quý Khách Đến Với LUXSTAY</h2>
 
@@ -413,7 +462,7 @@ export const Payment: React.FC = () => {
             {selectedMethod === 'wallet'
               ? 'Thanh toán bằng Ví LuxStay thành công! Đơn đặt phòng của quý khách đã được xác nhận ngay lập tức.'
               : selectedMethod === 'counter'
-              ? 'Yêu cầu thanh toán tại quầy lễ tân đã được ghi nhận và đang chờ Quản trị viên xác nhận.'
+              ? 'Yêu cầu giữ phòng và thanh toán tại quầy lễ tân đã được ghi nhận. Sau khi Quản trị viên xác nhận giữ phòng, quý khách sẽ thanh toán khi đến làm thủ tục nhận phòng.'
               : 'Xác nhận chuyển khoản của bạn đã được ghi nhận. Quản trị viên sẽ kiểm tra giao dịch và duyệt đơn trong thời gian sớm nhất.'}
           </p>
 
@@ -523,17 +572,33 @@ export const Payment: React.FC = () => {
     booking.status === 'COMPLETED' ||
     booking.paymentStatus === 'PAID'
   ) {
+    const isUnpaidCounter = booking.paymentStatus !== 'PAID' && booking.paymentMethod === 'CASH';
     return (
       <div className="container payment-page">
         <div className="payment-success-card">
           <div className="success-icon-wrap">
             <FaCheckCircle />
           </div>
-          <span className="success-subtitle">ĐÃ THANH TOÁN</span>
-          <h2 className="success-title">Đơn Đặt Phòng Đã Được Xác Nhận</h2>
+          <span className="success-subtitle">
+            {isUnpaidCounter ? 'ĐÃ XÁC NHẬN GIỮ PHÒNG' : 'ĐÃ THANH TOÁN'}
+          </span>
+          <h2 className="success-title">
+            {isUnpaidCounter
+              ? 'Phòng Đã Được Giữ — Thanh Toán Tại Lễ Tân'
+              : 'Đơn Đặt Phòng Đã Được Xác Nhận'}
+          </h2>
           <p className="success-desc">
-            Đơn đặt phòng <strong className="booking-code-highlight">#{bookingId?.slice(0, 8).toUpperCase()}</strong>{' '}
-            đã hoàn tất thanh toán và được xác nhận.
+            {isUnpaidCounter ? (
+              <>
+                Đơn đặt phòng <strong className="booking-code-highlight">#{bookingId?.slice(0, 8).toUpperCase()}</strong>{' '}
+                đã được xác nhận giữ phòng. Quý khách chưa cần thanh toán trước và sẽ thanh toán trực tiếp tại quầy lễ tân khi đến nhận phòng.
+              </>
+            ) : (
+              <>
+                Đơn đặt phòng <strong className="booking-code-highlight">#{bookingId?.slice(0, 8).toUpperCase()}</strong>{' '}
+                đã hoàn tất thanh toán và được xác nhận.
+              </>
+            )}
           </p>
           <div className="success-actions-row">
             <Link to="/history">
@@ -546,6 +611,11 @@ export const Payment: React.FC = () => {
       </div>
     );
   }
+
+  const allowedMethodCodes = getAllowedMethodCodes(booking);
+  const availablePaymentMethods = PAYMENT_METHODS.filter((m) =>
+    allowedMethodCodes.includes(m.apiCode)
+  );
 
   return (
     <div className="container payment-page">
@@ -587,7 +657,7 @@ export const Payment: React.FC = () => {
             </h3>
 
             <div className="payment-methods-list">
-              {PAYMENT_METHODS.map((method) => {
+              {availablePaymentMethods.map((method) => {
                 const totalAmount = Number(booking?.totalPrice || 0);
                 const isWallet = method.id === 'wallet';
                 const walletInsufficient =
@@ -704,7 +774,7 @@ export const Payment: React.FC = () => {
         isOpen={showQRModal}
         onClose={() => setShowQRModal(false)}
         title="Thanh Toán Qua VietQR Chuyển Khoản"
-        maxWidth="480px"
+        maxWidth="520px"
       >
         <div style={{ textAlign: 'center' }}>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', marginBottom: '18px' }}>
@@ -780,13 +850,17 @@ export const Payment: React.FC = () => {
             </>
           )}
 
-          <div style={{ display: 'flex', gap: '14px', marginTop: '24px' }}>
-            <Button variant="outline" fullWidth onClick={() => setShowQRModal(false)}>
+          <div style={{ display: 'flex', gap: '12px', marginTop: '24px', flexWrap: 'wrap' }}>
+            <Button
+              variant="outline"
+              style={{ flex: '0 0 auto' }}
+              onClick={() => setShowQRModal(false)}
+            >
               Quay Lại
             </Button>
             <Button
               variant="accent"
-              fullWidth
+              style={{ flex: 1, paddingLeft: '16px', paddingRight: '16px' }}
               onClick={handleConfirmPaid}
               isLoading={isProcessing}
             >
@@ -882,14 +956,19 @@ export const Payment: React.FC = () => {
             </button>
           </div>
 
-          <div style={{ display: 'flex', gap: '12px' }}>
-            <Button type="button" variant="outline" fullWidth onClick={() => setShowOtpModal(false)}>
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+            <Button
+              type="button"
+              variant="outline"
+              style={{ flex: '0 0 auto' }}
+              onClick={() => setShowOtpModal(false)}
+            >
               Hủy
             </Button>
             <Button
               type="submit"
               variant="accent"
-              fullWidth
+              style={{ flex: 1 }}
               isLoading={isVerifyingOtp}
               disabled={otpCode.trim().length !== 6}
             >

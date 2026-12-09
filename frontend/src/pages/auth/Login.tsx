@@ -25,7 +25,8 @@ export const Login: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [apiError, setApiError] = useState('');
 
-  const from = (location.state as any)?.from?.pathname || '/';
+  const fromState = (location.state as any)?.from;
+  const from = fromState ? `${fromState.pathname || '/'}${fromState.search || ''}` : '/';
 
   const {
     register,

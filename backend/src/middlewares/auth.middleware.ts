@@ -11,6 +11,7 @@ export interface JwtPayload {
   userId: string;
   email: string;
   role: 'USER' | 'ADMIN';
+  tokenVersion?: number;
 }
 
 // Extend Express Request type
@@ -58,13 +59,21 @@ export async function authenticate(
     // Kiểm tra user còn tồn tại trong DB không
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
-      select: { id: true, email: true, role: true, isEmailVerified: true },
+      select: { id: true, email: true, role: true, isEmailVerified: true, tokenVersion: true },
     });
 
     if (!user) {
       res.status(401).json({
         success: false,
         message: 'Tài khoản không còn tồn tại',
+      });
+      return;
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== user.tokenVersion) {
+      res.status(401).json({
+        success: false,
+        message: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.',
       });
       return;
     }

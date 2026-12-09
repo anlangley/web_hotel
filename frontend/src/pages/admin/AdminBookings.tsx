@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { FaCalendarCheck, FaSearch } from 'react-icons/fa';
+import {
+  FaCalendarCheck,
+  FaCheckCircle,
+  FaFlagCheckered,
+  FaMoneyBillWave,
+  FaSearch,
+  FaTimesCircle,
+} from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -7,6 +14,7 @@ import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { PriceTag } from '../../components/ui/PriceTag';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { ActionMenu, type ActionMenuItem } from '../../components/admin/ActionMenu';
 import './Admin.css';
 
 const STATUS_FILTERS = [
@@ -76,9 +84,7 @@ export const AdminBookings: React.FC = () => {
                   ...b,
                   ...(updatedBooking || {}),
                   status: updatedBooking?.status || newStatus,
-                  paymentStatus:
-                    updatedBooking?.paymentStatus ||
-                    (newStatus === 'CONFIRMED' ? 'PAID' : b.paymentStatus),
+                  paymentStatus: updatedBooking?.paymentStatus ?? b.paymentStatus,
                 }
               : b
           );
@@ -113,6 +119,38 @@ export const AdminBookings: React.FC = () => {
     }
 
     await submitStatusUpdate(bookingId, newStatus);
+  };
+
+  const handleMarkAsPaid = async (bookingId: string) => {
+    setUpdatingId(bookingId);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await apiClient.put(`/bookings/${bookingId}/mark-paid`);
+      if (res.data?.success) {
+        const updatedBooking = res.data.data?.booking;
+        setSuccessMsg(res.data.message || 'Đã xác nhận thu tiền tại lễ tân thành công.');
+        setBookings((prev) =>
+          prev.map((b) =>
+            b.id === bookingId
+              ? {
+                  ...b,
+                  ...(updatedBooking || {}),
+                  paymentStatus: updatedBooking?.paymentStatus || 'PAID',
+                  payment: updatedBooking?.payment || { ...b.payment, status: 'PAID' },
+                }
+              : b
+          )
+        );
+      }
+    } catch (err: any) {
+      console.error('Error marking booking as paid:', err);
+      setErrorMsg(
+        err?.response?.data?.message || 'Không thể xác nhận thu tiền tại lễ tân.'
+      );
+    } finally {
+      setUpdatingId(null);
+    }
   };
 
   const filtered = bookings.filter((b) => {
@@ -202,7 +240,7 @@ export const AdminBookings: React.FC = () => {
                 <th>Tổng tiền</th>
                 <th>Thanh toán</th>
                 <th>Trạng thái</th>
-                <th>Cập nhật nhanh</th>
+                <th className="admin-actions-col">Thao tác</th>
               </tr>
             </thead>
             <tbody>
@@ -222,57 +260,114 @@ export const AdminBookings: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                filtered.map((b) => (
-                  <tr key={b.id}>
-                    <td style={{ fontWeight: 700, fontFamily: 'monospace' }}>
-                      #{b.id.slice(0, 8).toUpperCase()}
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{b.user?.name || 'Khách'}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        {b.user?.email} {b.user?.phone ? `• ${b.user.phone}` : ''}
-                      </div>
-                    </td>
-                    <td style={{ fontWeight: 500 }}>{b.room?.name}</td>
-                    <td>
-                      <div style={{ fontSize: '0.85rem' }}>
-                        {new Date(b.checkInDate).toLocaleDateString('vi-VN')} →{' '}
-                        {new Date(b.checkOutDate).toLocaleDateString('vi-VN')}
-                      </div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        {b.nightCount} đêm • {b.guestsCount} khách
-                      </div>
-                    </td>
-                    <td>
-                      <PriceTag price={b.totalPrice} period="" size="sm" />
-                    </td>
-                    <td>
-                      <StatusBadge status={b.paymentStatus || 'UNPAID'} />
-                      {b.paymentMethod === 'VIETQR' && (
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px', fontFamily: 'monospace' }}>
-                          CK: LUX{b.id.slice(-6).toUpperCase()}
+                filtered.map((b) => {
+                  const rowActions: ActionMenuItem[] = [];
+
+                  if (['AWAITING_PAYMENT', 'PENDING', 'AWAITING_CONFIRMATION'].includes(b.status)) {
+                    rowActions.push({
+                      key: 'confirm',
+                      label: b.paymentMethod === 'CASH' ? 'Xác nhận giữ phòng' : 'Xác nhận đơn',
+                      icon: <FaCheckCircle />,
+                      variant: 'success',
+                      onClick: () => void handleUpdateStatus(b.id, 'CONFIRMED'),
+                    });
+                  }
+
+                  if (
+                    (b.status === 'CONFIRMED' || b.status === 'COMPLETED') &&
+                    b.paymentMethod === 'CASH' &&
+                    b.paymentStatus !== 'PAID' &&
+                    b.paymentStatus !== 'REFUNDED'
+                  ) {
+                    rowActions.push({
+                      key: 'mark-paid',
+                      label: 'Đã thu tiền tại lễ tân',
+                      icon: <FaMoneyBillWave />,
+                      variant: 'accent',
+                      onClick: () => void handleMarkAsPaid(b.id),
+                    });
+                  }
+
+                  if (b.status === 'CONFIRMED') {
+                    rowActions.push({
+                      key: 'complete',
+                      label: 'Đánh dấu hoàn thành',
+                      icon: <FaFlagCheckered />,
+                      onClick: () => void handleUpdateStatus(b.id, 'COMPLETED'),
+                    });
+                  }
+
+                  if (
+                    b.status !== 'COMPLETED' &&
+                    b.status !== 'CANCELLED' &&
+                    b.paymentStatus !== 'REFUNDED'
+                  ) {
+                    rowActions.push({
+                      key: 'cancel',
+                      label: 'Hủy đơn',
+                      icon: <FaTimesCircle />,
+                      variant: 'danger',
+                      dividerBefore: rowActions.length > 0,
+                      onClick: () => void handleUpdateStatus(b.id, 'CANCELLED'),
+                    });
+                  }
+
+                  return (
+                    <tr key={b.id}>
+                      <td style={{ fontWeight: 700, fontFamily: 'monospace' }}>
+                        #{b.id.slice(0, 8).toUpperCase()}
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{b.user?.name || 'Khách'}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {b.user?.email} {b.user?.phone ? `• ${b.user.phone}` : ''}
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      <StatusBadge status={b.status} />
-                    </td>
-                    <td>
-                      <select
-                        value={b.status}
-                        disabled={updatingId === b.id}
-                        onChange={(e) => handleUpdateStatus(b.id, e.target.value)}
-                        className="admin-status-dropdown"
-                      >
-                        <option value="AWAITING_PAYMENT">Chờ thanh toán</option>
-                        <option value="AWAITING_CONFIRMATION">Chờ xác nhận</option>
-                        <option value="CONFIRMED">Xác nhận đơn</option>
-                        <option value="COMPLETED">Đã hoàn thành</option>
-                        <option value="CANCELLED">Hủy đơn</option>
-                      </select>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td style={{ fontWeight: 500 }}>{b.room?.name}</td>
+                      <td>
+                        <div style={{ fontSize: '0.85rem' }}>
+                          {new Date(b.checkInDate).toLocaleDateString('vi-VN')} →{' '}
+                          {new Date(b.checkOutDate).toLocaleDateString('vi-VN')}
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          {b.nightCount} đêm • {b.guestsCount} khách
+                        </div>
+                      </td>
+                      <td>
+                        <PriceTag price={b.totalPrice} period="" size="sm" />
+                      </td>
+                      <td>
+                        <StatusBadge status={b.paymentStatus || 'UNPAID'} />
+                        {b.paymentMethod === 'VIETQR' && (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px', fontFamily: 'monospace' }}>
+                            CK: LUX{b.id.slice(-6).toUpperCase()}
+                          </div>
+                        )}
+                        {b.paymentMethod === 'CASH' && (
+                          <div style={{ fontSize: '0.72rem', color: '#047857', marginTop: '4px', fontWeight: 600 }}>
+                            Tại lễ tân
+                          </div>
+                        )}
+                        {b.paymentMethod === 'WALLET' && (
+                          <div style={{ fontSize: '0.72rem', color: '#B45309', marginTop: '4px', fontWeight: 600 }}>
+                            Ví LuxStay
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <StatusBadge status={b.status} />
+                      </td>
+                      <td className="admin-actions-col">
+                        <ActionMenu
+                          items={rowActions}
+                          isLoading={updatingId === b.id}
+                          disabled={updatingId === b.id}
+                          ariaLabel={`Thao tác đơn #${b.id.slice(0, 8).toUpperCase()}`}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../lib/prisma';
 import type { CreateRoomInput, UpdateRoomInput, RoomQueryInput } from '../validators/rooms.validator';
+import {
+  parseAllowedPaymentMethods,
+  serializeAllowedPaymentMethods,
+} from '../utils/room-payment.helper';
 
 // ══════════════════════════════════════════════
 // ROOMS CONTROLLER
@@ -49,6 +53,7 @@ export async function getRooms(req: Request, res: Response, next: NextFunction):
           capacityAdults: true,
           capacityChildren: true,
           quantity: true,
+          allowedPaymentMethods: true,
           images: {
             where: { isPrimary: true },
             take: 1,
@@ -87,6 +92,7 @@ export async function getRooms(req: Request, res: Response, next: NextFunction):
         const availableRooms = room.quantity - booked;
         return {
           ...room,
+          allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
           availableRooms: Math.max(0, availableRooms),
           isAvailable: availableRooms > 0,
         };
@@ -98,6 +104,7 @@ export async function getRooms(req: Request, res: Response, next: NextFunction):
       // Nếu không có khoảng ngày, trả quantity gốc
       roomsWithAvailability = rooms.map((room) => ({
         ...room,
+        allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
         availableRooms: room.quantity,
         isAvailable: true,
       }));
@@ -107,6 +114,87 @@ export async function getRooms(req: Request, res: Response, next: NextFunction):
       success: true,
       data: {
         rooms: roomsWithAvailability,
+        pagination: {
+          total,
+          page: pageNumber,
+          limit: limitNumber,
+          totalPages: Math.ceil(total / limitNumber),
+        },
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/admin/rooms [Admin]
+ * Lấy danh sách tất cả phòng cho Admin (bao gồm cả phòng đang MAINTENANCE)
+ */
+export async function getAdminRooms(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const rawPage = req.query.page;
+    const rawLimit = req.query.limit;
+
+    let pageNumber = 1;
+    if (rawPage !== undefined) {
+      const parsedPage = Number(rawPage);
+      if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+        res.status(400).json({ success: false, message: 'Tham số page phải là số nguyên dương' });
+        return;
+      }
+      pageNumber = parsedPage;
+    }
+
+    let limitNumber = 50;
+    if (rawLimit !== undefined) {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+        res.status(400).json({ success: false, message: 'Tham số limit phải là số nguyên từ 1 đến 100' });
+        return;
+      }
+      limitNumber = parsedLimit;
+    }
+
+    const skip = (pageNumber - 1) * limitNumber;
+
+    const [rooms, total] = await Promise.all([
+      prisma.room.findMany({
+        skip,
+        take: limitNumber,
+        orderBy: [{ createdAt: 'desc' }],
+        select: {
+          id: true,
+          name: true,
+          type: true,
+          pricePerNight: true,
+          location: true,
+          status: true,
+          avgRating: true,
+          reviewCount: true,
+          capacityAdults: true,
+          capacityChildren: true,
+          quantity: true,
+          allowedPaymentMethods: true,
+          images: {
+            where: { isPrimary: true },
+            take: 1,
+            select: { url: true },
+          },
+        },
+      }),
+      prisma.room.count(),
+    ]);
+
+    const mapped = rooms.map((room) => ({
+      ...room,
+      allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
+    }));
+
+    res.status(200).json({
+      success: true,
+      data: {
+        rooms: mapped,
         pagination: {
           total,
           page: pageNumber,
@@ -167,6 +255,7 @@ export async function getRoomById(req: Request, res: Response, next: NextFunctio
         room: {
           ...room,
           amenities,
+          allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
           availableRooms: Math.max(0, (room?.quantity || 1) - currentBooked),
         },
       },
@@ -182,13 +271,14 @@ export async function getRoomById(req: Request, res: Response, next: NextFunctio
  */
 export async function createRoom(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { amenities, imageUrls, ...roomData }: CreateRoomInput = req.body;
+    const { amenities, imageUrls, allowedPaymentMethods, ...roomData }: CreateRoomInput = req.body;
 
     const room = await prisma.room.create({
       data: {
         ...roomData,
         pricePerNight: roomData.pricePerNight,
         amenities: amenities ? JSON.stringify(amenities) : null,
+        allowedPaymentMethods: serializeAllowedPaymentMethods(allowedPaymentMethods),
         images: imageUrls
           ? {
               create: imageUrls.map((url, idx) => ({
@@ -205,7 +295,12 @@ export async function createRoom(req: Request, res: Response, next: NextFunction
     res.status(201).json({
       success: true,
       message: 'Tạo phòng thành công',
-      data: { room },
+      data: {
+        room: {
+          ...room,
+          allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
+        },
+      },
     });
   } catch (error) {
     next(error);
@@ -219,7 +314,7 @@ export async function createRoom(req: Request, res: Response, next: NextFunction
 export async function updateRoom(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { id } = req.params;
-    const { amenities, imageUrls, ...updateData }: UpdateRoomInput = req.body;
+    const { amenities, imageUrls, allowedPaymentMethods, ...updateData }: UpdateRoomInput = req.body;
 
     const existing = await prisma.room.findUnique({ where: { id } });
     if (!existing) {
@@ -232,6 +327,9 @@ export async function updateRoom(req: Request, res: Response, next: NextFunction
       data: {
         ...updateData,
         ...(amenities !== undefined ? { amenities: JSON.stringify(amenities) } : {}),
+        ...(allowedPaymentMethods !== undefined
+          ? { allowedPaymentMethods: serializeAllowedPaymentMethods(allowedPaymentMethods) }
+          : {}),
         ...(imageUrls !== undefined
           ? {
               images: {
@@ -248,7 +346,16 @@ export async function updateRoom(req: Request, res: Response, next: NextFunction
       include: { images: true },
     });
 
-    res.status(200).json({ success: true, message: 'Cập nhật phòng thành công', data: { room } });
+    res.status(200).json({
+      success: true,
+      message: 'Cập nhật phòng thành công',
+      data: {
+        room: {
+          ...room,
+          allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods),
+        },
+      },
+    });
   } catch (error) {
     next(error);
   }

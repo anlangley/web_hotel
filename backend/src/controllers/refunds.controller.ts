@@ -49,6 +49,7 @@ export async function createOrUpdateRefundRequest(
       include: {
         room: { select: { name: true } },
         user: { select: { name: true } },
+        payment: { select: { status: true, submittedAt: true } },
         refundRequest: true,
       },
     });
@@ -78,6 +79,20 @@ export async function createOrUpdateRefundRequest(
       res.status(400).json({
         success: false,
         message: 'Đơn đặt phòng này đã được hoàn tiền vào Ví LuxStay trước đó',
+      });
+      return;
+    }
+
+    const hasSubmittedOrPaid =
+      booking.paymentStatus === 'PAID' ||
+      Boolean(booking.payment?.submittedAt) ||
+      ['PENDING', 'REFUND_REQUIRED', 'PAID'].includes(booking.payment?.status || '');
+
+    if (!hasSubmittedOrPaid) {
+      res.status(400).json({
+        success: false,
+        message: 'Đơn đặt phòng chưa có xác nhận chuyển khoản VietQR nên không thể yêu cầu hoàn tiền',
+        code: 'NO_PAYMENT_SUBMITTED',
       });
       return;
     }

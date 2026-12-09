@@ -52,8 +52,29 @@ export async function getMyWallet(
 ): Promise<void> {
   try {
     const userId = req.user!.userId;
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const rawPage = req.query.page;
+    const rawLimit = req.query.limit;
+
+    let page = 1;
+    if (rawPage !== undefined) {
+      const parsedPage = Number(rawPage);
+      if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+        res.status(400).json({ success: false, message: 'Tham số page phải là số nguyên dương' });
+        return;
+      }
+      page = parsedPage;
+    }
+
+    let limit = 20;
+    if (rawLimit !== undefined) {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 50) {
+        res.status(400).json({ success: false, message: 'Tham số limit phải là số nguyên từ 1 đến 50' });
+        return;
+      }
+      limit = parsedLimit;
+    }
+
     const skip = (page - 1) * limit;
 
     const wallet = await prisma.wallet.upsert({

@@ -1,10 +1,43 @@
-import React from 'react';
-import { Outlet, Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Outlet, Link, useNavigate } from 'react-router-dom';
+import { FaBell, FaTimes } from 'react-icons/fa';
 import { Sidebar } from './Sidebar';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  useNotificationStream,
+  type RealtimeNotificationPayload,
+} from '../../hooks/useNotificationStream';
+import './Header.css';
 
 export const AdminLayout: React.FC = () => {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const [toastNotif, setToastNotif] = useState<RealtimeNotificationPayload | null>(null);
+
+  useNotificationStream(
+    !!user,
+    useCallback((notif) => {
+      setToastNotif(notif);
+    }, []),
+    user?.id
+  );
+
+  useEffect(() => {
+    if (!toastNotif) return;
+    const timer = setTimeout(() => setToastNotif(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toastNotif]);
+
+  const handleToastClick = (notif: RealtimeNotificationPayload) => {
+    setToastNotif(null);
+    if (notif.type === 'REFUND') {
+      navigate('/admin/refunds');
+    } else if (notif.type === 'BOOKING') {
+      navigate('/admin/bookings');
+    } else {
+      navigate('/profile/notifications');
+    }
+  };
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#F1F5F9' }}>
@@ -57,6 +90,33 @@ export const AdminLayout: React.FC = () => {
           <Outlet />
         </main>
       </div>
+
+      {toastNotif && (
+        <div
+          className="realtime-toast"
+          role="alert"
+          onClick={() => handleToastClick(toastNotif)}
+        >
+          <div className="realtime-toast-icon">
+            <FaBell />
+          </div>
+          <div className="realtime-toast-content">
+            <div className="realtime-toast-title">{toastNotif.title}</div>
+            <div className="realtime-toast-msg">{toastNotif.message}</div>
+          </div>
+          <button
+            type="button"
+            className="realtime-toast-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              setToastNotif(null);
+            }}
+            aria-label="Đóng thông báo"
+          >
+            <FaTimes />
+          </button>
+        </div>
+      )}
     </div>
   );
 };

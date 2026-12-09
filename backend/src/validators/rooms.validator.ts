@@ -51,7 +51,21 @@ export const createRoomSchema = z.object({
 
   amenities: z.array(amenitySchema).optional(),
 
-  imageUrls: z.array(z.string().url('URL ảnh không hợp lệ')).optional(),
+  imageUrls: z
+    .array(
+      z
+        .string()
+        .refine(
+          (val) => /^https?:\/\/.+/.test(val) || /^\/[^\s]*$/.test(val),
+          'URL ảnh không hợp lệ'
+        )
+    )
+    .optional(),
+
+  allowedPaymentMethods: z
+    .array(z.enum(['VIETQR', 'WALLET', 'CASH']))
+    .min(1, 'Phải chọn ít nhất 1 phương thức thanh toán')
+    .optional(),
 });
 
 export const updateRoomSchema = createRoomSchema.partial().extend({

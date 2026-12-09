@@ -1,5 +1,19 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../lib/prisma';
+import { registerSseClient } from '../utils/notification-stream';
+
+/**
+ * GET /api/notifications/stream
+ * Kết nối SSE nhận thông báo realtime
+ */
+export function streamNotifications(req: Request, res: Response): void {
+  const userId = req.user?.userId;
+  if (!userId) {
+    res.status(401).json({ success: false, message: 'Bạn cần đăng nhập' });
+    return;
+  }
+  registerSseClient(userId, req, res);
+}
 
 /**
  * GET /api/notifications
@@ -8,8 +22,8 @@ import prisma from '../lib/prisma';
 export async function getNotifications(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const userId = req.user?.userId;
-    const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 20;
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
     const skip = (page - 1) * limit;
 
     if (!userId) {

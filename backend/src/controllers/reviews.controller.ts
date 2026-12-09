@@ -26,7 +26,16 @@ const createReviewSchema = z.object({
 export async function getRoomReviews(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const { roomId } = req.params;
-    const page = parseInt(req.query.page as string) || 1;
+    const rawPage = req.query.page;
+    let page = 1;
+    if (rawPage !== undefined) {
+      const parsedPage = Number(rawPage);
+      if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+        res.status(400).json({ success: false, message: 'Tham số page phải là số nguyên dương' });
+        return;
+      }
+      page = parsedPage;
+    }
     const limit = 10;
 
     const [reviews, total] = await Promise.all([

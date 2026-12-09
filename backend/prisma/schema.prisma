@@ -18,9 +18,11 @@ model User {
   isEmailVerified     Boolean   @default(false)
   emailVerifyToken    String?   @db.NVarChar(255)
   emailVerifyExpiry   DateTime?
-  resetPasswordToken  String?   @db.NVarChar(255)
-  resetPasswordExpiry DateTime?
-  createdAt           DateTime  @default(now())
+  resetPasswordToken    String?   @db.NVarChar(255)
+  resetPasswordExpiry   DateTime?
+  resetPasswordAttempts Int       @default(0)
+  tokenVersion          Int       @default(0)
+  createdAt             DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
   bookings            Booking[]
   reviews             Review[]
@@ -29,6 +31,7 @@ model User {
   wallet              Wallet?
   refundRequests      RefundRequest[]
   walletPaymentOtps   WalletPaymentOtp[]
+  userVouchers        UserVoucher[]
 
   @@map("Users")
 }
@@ -44,8 +47,9 @@ model Room {
   capacityChildren Int         @default(0)
   quantity         Int         @default(1)
   status           String      @default("AVAILABLE") @db.NVarChar(50)
-  amenities        String?     @db.NVarChar(Max)
-  avgRating        Decimal     @default(0) @db.Decimal(3, 2)
+  amenities             String?     @db.NVarChar(Max)
+  allowedPaymentMethods String      @default("[\"VIETQR\",\"WALLET\"]") @db.NVarChar(200)
+  avgRating             Decimal     @default(0) @db.Decimal(3, 2)
   reviewCount      Int         @default(0)
   createdAt        DateTime    @default(now())
   updatedAt        DateTime    @updatedAt
@@ -97,6 +101,7 @@ model Booking {
   refundRequest      RefundRequest?
   walletPaymentOtp   WalletPaymentOtp?
   walletTransactions WalletTransaction[]
+  userVouchers       UserVoucher[]
   voucherCode        String?             @db.NVarChar(50)
   discountAmount     Decimal?            @db.Decimal(18, 2)
 
@@ -163,16 +168,37 @@ model Notification {
 }
 
 model Voucher {
-  id        String   @id @default(uuid())
-  code      String   @unique @db.NVarChar(50)
-  discount  Decimal  @db.Decimal(5, 2) // Ví dụ: 10.00 cho 10%
-  startDate DateTime
-  endDate   DateTime
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String        @id @default(uuid())
+  code           String        @unique @db.NVarChar(50)
+  description    String?       @db.NVarChar(300)
+  discount       Decimal       @db.Decimal(5, 2) // Ví dụ: 0.20 cho 20%
+  scope          String        @default("PUBLIC") @db.NVarChar(20) // PUBLIC | TARGETED
+  maxUsesPerUser Int           @default(1)
+  targetingRule  String?       @db.NVarChar(Max)
+  startDate      DateTime
+  endDate        DateTime
+  isActive       Boolean       @default(true)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  userVouchers   UserVoucher[]
 
   @@map("Vouchers")
+}
+
+model UserVoucher {
+  id         String    @id @default(uuid())
+  userId     String
+  voucherId  String
+  status     String    @default("ASSIGNED") @db.NVarChar(20) // ASSIGNED | USED
+  bookingId  String?
+  assignedAt DateTime  @default(now())
+  usedAt     DateTime?
+  user       User      @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  voucher    Voucher   @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  booking    Booking?  @relation(fields: [bookingId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, voucherId])
+  @@map("UserVouchers")
 }
 
 model Wallet {

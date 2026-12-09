@@ -13,15 +13,17 @@ export const ADMIN_CONFIRM_TIMEOUT_MS = ADMIN_CONFIRM_TIMEOUT_MINUTES * 60 * 100
  * Initialize all scheduled jobs
  */
 export function initJobs() {
-  // Quét ngay khi khởi động server để không bỏ sót đơn quá hạn / quá giờ check-out
+  // Quét ngay khi khởi động server để không bỏ sót đơn quá hạn / quá giờ check-out / no-show
   void autoCheckOut();
   void cancelExpiredUnpaidBookings();
   void cancelExpiredAwaitingConfirmationBookings();
+  void cancelNoShowCounterBookings();
 
   // Chạy mỗi giờ một lần vào phút thứ 0 (0 * * * *)
   cron.schedule('0 * * * *', async () => {
     console.log('[Job] Đang kiểm tra và tự động giải phóng phòng...');
     await autoCheckOut();
+    await cancelNoShowCounterBookings();
   });
 
   // Chạy quét mỗi 1 phút để tự động hủy đơn hết hạn thanh toán & đơn chờ Admin duyệt quá hạn
@@ -36,13 +38,14 @@ export function initJobs() {
     cron.schedule('*/5 * * * *', async () => {
       console.log('[Job-Dev] Quét nhanh trạng thái booking...');
       await autoCheckOut();
+      await cancelNoShowCounterBookings();
     });
   }
 }
 
 /**
- * Tự động chuyển CONFIRMED -> COMPLETED nếu đã qua 12:00 trưa ngày trả phòng (giờ VN, UTC+7).
- * Vì checkOutDate từ chuỗi YYYY-MM-DD lưu ở 00:00 UTC (07:00 VN), 12:00 VN tương ứng +5 giờ UTC.
+ * Tự động chuyển CONFIRMED -> COMPLETED chỉ với các đơn ĐÃ THANH TOÁN nếu đã qua 12:00 trưa ngày trả phòng (giờ VN, UTC+7).
+ * Đơn CASH còn UNPAID không tự chuyển COMPLETED (sẽ do cancelNoShowCounterBookings xử lý nếu quá hạn giữ phòng).
  */
 export async function autoCheckOut(filter?: {
   userId?: string;
@@ -55,6 +58,7 @@ export async function autoCheckOut(filter?: {
     const result = await prisma.booking.updateMany({
       where: {
         status: 'CONFIRMED',
+        paymentStatus: 'PAID',
         checkOutDate: { lte: checkoutThreshold },
         ...(filter?.userId ? { userId: filter.userId } : {}),
         ...(filter?.bookingId ? { id: filter.bookingId } : {}),
@@ -74,6 +78,82 @@ export async function autoCheckOut(filter?: {
 }
 
 /**
+ * Tự động hủy và nhả phòng cho các đơn thanh toán tại lễ tân (CASH) đã CONFIRMED nhưng còn UNPAID
+ * nếu quá hạn giữ phòng check-in (22:00 giờ VN ngày checkInDate).
+ * Không hoàn lại voucher khi khách hủy/no-show.
+ */
+export async function cancelNoShowCounterBookings(filter?: {
+  userId?: string;
+  bookingId?: string;
+  roomId?: string;
+}): Promise<number> {
+  try {
+    // checkInDate lưu 00:00 UTC (07:00 VN). 22:00 cùng ngày VN = +15h UTC.
+    const NO_SHOW_UTC_OFFSET_MS = 15 * 60 * 60 * 1000;
+    const noShowThreshold = new Date(Date.now() - NO_SHOW_UTC_OFFSET_MS);
+
+    const candidates = await prisma.booking.findMany({
+      where: {
+        status: 'CONFIRMED',
+        paymentMethod: 'CASH',
+        paymentStatus: 'UNPAID',
+        checkInDate: { lte: noShowThreshold },
+        ...(filter?.userId ? { userId: filter.userId } : {}),
+        ...(filter?.bookingId ? { id: filter.bookingId } : {}),
+        ...(filter?.roomId ? { roomId: filter.roomId } : {}),
+      },
+      include: {
+        room: { select: { name: true } },
+      },
+    });
+
+    if (candidates.length === 0) return 0;
+
+    let cancelledCount = 0;
+
+    for (const booking of candidates) {
+      const didCancel = await prisma.$transaction(async (tx) => {
+        const claim = await tx.booking.updateMany({
+          where: {
+            id: booking.id,
+            status: 'CONFIRMED',
+            paymentStatus: 'UNPAID',
+          },
+          data: { status: 'CANCELLED' },
+        });
+        if (claim.count === 0) return false;
+
+        await tx.payment.updateMany({
+          where: { bookingId: booking.id, status: { not: 'PAID' } },
+          data: { status: 'CANCELLED' },
+        });
+        return true;
+      });
+
+      if (!didCancel) continue;
+      cancelledCount++;
+
+      const shortCode = booking.id.slice(0, 8).toUpperCase();
+      void createNotification(
+        booking.userId,
+        'Đơn giữ phòng đã tự hủy do quá giờ nhận phòng',
+        `Đơn #${shortCode} (${booking.room.name}) thanh toán tại lễ tân đã tự hủy vì quá 22:00 ngày nhận phòng nhưng chưa làm thủ tục nhận phòng.`,
+        'BOOKING'
+      );
+    }
+
+    if (cancelledCount > 0) {
+      console.log(`[Job] Đã tự động hủy ${cancelledCount} đơn trả tại lễ tân quá giờ nhận phòng (no-show).`);
+    }
+
+    return cancelledCount;
+  } catch (error) {
+    console.error('[Job Error] Lỗi khi xử lý no-show đơn trả tại lễ tân:', error);
+    return 0;
+  }
+}
+
+/**
  * Tự động hủy các booking ở trạng thái AWAITING_PAYMENT nếu đã quá thời gian chờ thanh toán 10 phút.
  * Có thể truyền filter để hủy theo userId, bookingId hoặc roomId khi đọc/tạo dữ liệu.
  */
@@ -85,13 +165,24 @@ export async function cancelExpiredUnpaidBookings(filter?: {
   try {
     const holdThreshold = new Date(Date.now() - BOOKING_HOLD_TIME_MS);
 
-    const result = await prisma.booking.updateMany({
+    const expired = await prisma.booking.findMany({
       where: {
         status: 'AWAITING_PAYMENT',
         createdAt: { lte: holdThreshold },
         ...(filter?.userId ? { userId: filter.userId } : {}),
         ...(filter?.bookingId ? { id: filter.bookingId } : {}),
         ...(filter?.roomId ? { roomId: filter.roomId } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (expired.length === 0) return 0;
+
+    const expiredIds = expired.map((b) => b.id);
+    const result = await prisma.booking.updateMany({
+      where: {
+        id: { in: expiredIds },
+        status: 'AWAITING_PAYMENT',
       },
       data: {
         status: 'CANCELLED',

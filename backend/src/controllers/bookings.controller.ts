@@ -5,11 +5,16 @@ import { createNotification } from '../utils/notification.helper';
 import { getOrCreateLockedWalletInTx } from './wallet.controller';
 import { isWeekendBooking } from '../utils/date.helper';
 import {
+  isPaymentMethodAllowedForRoom,
+  parseAllowedPaymentMethods,
+} from '../utils/room-payment.helper';
+import {
   ADMIN_CONFIRM_TIMEOUT_MINUTES,
   autoCheckOut,
   BOOKING_HOLD_TIME_MS,
   cancelExpiredAwaitingConfirmationBookings,
   cancelExpiredUnpaidBookings,
+  cancelNoShowCounterBookings,
 } from '../jobs/booking.jobs';
 import type { BookingQueryInput, CreateBookingInput, UpdateBookingStatusInput } from '../validators/bookings.validator';
 
@@ -60,14 +65,17 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
     const checkIn = new Date(checkInDate);
     const checkOut = new Date(checkOutDate);
 
-    // Giải phóng các đơn VietQR quá hạn duyệt của phòng này trước khi đếm phòng trống
-    await cancelExpiredAwaitingConfirmationBookings({ roomId });
+    // Giải phóng các đơn VietQR quá hạn duyệt và đơn CASH no-show của phòng này trước khi đếm phòng trống
+    await Promise.all([
+      cancelExpiredAwaitingConfirmationBookings({ roomId }),
+      cancelNoShowCounterBookings({ roomId }),
+    ]);
 
     // Chạy trong Interactive Transaction để đảm bảo tính nhất quán và concurrency control
     const booking = await prisma.$transaction(async (tx) => {
       // 1. Thực hiện khóa dòng (Row locking) trên phòng để ngăn các request khác đọc/ghi đồng thời trong cùng thời điểm
       const rooms: any[] = await tx.$queryRaw`
-        SELECT id, name, status, pricePerNight, capacityAdults, capacityChildren, quantity
+        SELECT id, name, status, pricePerNight, capacityAdults, capacityChildren, quantity, allowedPaymentMethods
         FROM Rooms WITH (UPDLOCK, HOLDLOCK)
         WHERE id = ${roomId}
       `;
@@ -76,6 +84,15 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
 
       if (!room) {
         throw new BookingValidationError('Không tìm thấy phòng', 'ROOM_NOT_FOUND', null, 404);
+      }
+
+      if (paymentMethod && !isPaymentMethodAllowedForRoom(room.allowedPaymentMethods, paymentMethod)) {
+        throw new BookingValidationError(
+          'Phòng này không hỗ trợ phương thức thanh toán đã chọn',
+          'PAYMENT_METHOD_NOT_ALLOWED',
+          { allowedPaymentMethods: parseAllowedPaymentMethods(room.allowedPaymentMethods) },
+          400
+        );
       }
 
       if (room.status === 'MAINTENANCE') {
@@ -164,6 +181,7 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
 
       let finalDiscount = 0;
       let finalVoucherCode: string | null = null;
+      let claimedTargetedVoucherId: string | null = null;
 
       // ── Kiểm tra ưu đãi cuối tuần (giảm 30%) hoặc dùng voucher riêng ──
       const trimmedVoucherCode =
@@ -195,6 +213,39 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
           throw new BookingValidationError('Mã giảm giá đã hết hạn hoặc chưa đến ngày bắt đầu sử dụng.', 'VOUCHER_EXPIRED', null, 400);
         }
 
+        if (voucher.scope === 'TARGETED') {
+          const claimed = await tx.userVoucher.updateMany({
+            where: { userId, voucherId: voucher.id, status: 'ASSIGNED' },
+            data: { status: 'USED', usedAt: new Date() },
+          });
+
+          if (claimed.count === 0) {
+            const existingAssignment = await tx.userVoucher.findUnique({
+              where: { userId_voucherId: { userId, voucherId: voucher.id } },
+            });
+            if (existingAssignment?.status === 'USED') {
+              throw new BookingValidationError('Bạn đã sử dụng mã giảm giá này rồi.', 'VOUCHER_ALREADY_USED', null, 400);
+            }
+            throw new BookingValidationError('Mã giảm giá này không áp dụng cho tài khoản của bạn.', 'VOUCHER_NOT_ASSIGNED', null, 403);
+          }
+
+          claimedTargetedVoucherId = voucher.id;
+        } else {
+          // Khóa dòng voucher trong transaction để tránh race condition vượt maxUsesPerUser khi đặt nhiều phòng đồng thời
+          await tx.$queryRaw`
+            SELECT id FROM Vouchers WITH (UPDLOCK, HOLDLOCK) WHERE id = ${voucher.id}
+          `;
+          const usedPublicCount = await tx.booking.count({
+            where: {
+              userId,
+              voucherCode: voucher.code,
+            },
+          });
+          if (usedPublicCount >= voucher.maxUsesPerUser) {
+            throw new BookingValidationError('Bạn đã dùng hết lượt áp dụng cho mã giảm giá này.', 'VOUCHER_ALREADY_USED', null, 400);
+          }
+        }
+
         finalDiscount = Number(voucher.discount);
         finalVoucherCode = voucher.code;
       }
@@ -210,7 +261,7 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
       const totalPrice = subtotal + taxAmount;
 
       // 5. Tạo booking
-      return tx.booking.create({
+      const created = await tx.booking.create({
         data: {
           userId,
           roomId,
@@ -236,6 +287,15 @@ export async function createBooking(req: Request, res: Response, next: NextFunct
           user: { select: { name: true, email: true } },
         },
       });
+
+      if (claimedTargetedVoucherId) {
+        await tx.userVoucher.update({
+          where: { userId_voucherId: { userId, voucherId: claimedTargetedVoucherId } },
+          data: { bookingId: created.id },
+        });
+      }
+
+      return created;
     });
 
     res.status(201).json({
@@ -275,6 +335,7 @@ export async function getMyBookings(req: Request, res: Response, next: NextFunct
 
     await Promise.all([
       autoCheckOut({ userId }),
+      cancelNoShowCounterBookings({ userId }),
       cancelExpiredUnpaidBookings({ userId }),
       cancelExpiredAwaitingConfirmationBookings({ userId }),
     ]);
@@ -292,6 +353,7 @@ export async function getMyBookings(req: Request, res: Response, next: NextFunct
               name: true,
               location: true,
               type: true,
+              allowedPaymentMethods: true,
               images: { where: { isPrimary: true }, take: 1, select: { url: true } },
             },
           },
@@ -309,10 +371,20 @@ export async function getMyBookings(req: Request, res: Response, next: NextFunct
       prisma.booking.count({ where }),
     ]);
 
+    const mappedBookings = bookings.map((b) => ({
+      ...b,
+      room: b.room
+        ? {
+            ...b.room,
+            allowedPaymentMethods: parseAllowedPaymentMethods(b.room.allowedPaymentMethods),
+          }
+        : b.room,
+    }));
+
     res.status(200).json({
       success: true,
       data: {
-        bookings,
+        bookings: mappedBookings,
         adminConfirmTimeoutMinutes: ADMIN_CONFIRM_TIMEOUT_MINUTES,
         pagination: { total, page: pageNumber, limit: limitNumber, totalPages: Math.ceil(total / limitNumber) },
       },
@@ -333,6 +405,7 @@ export async function getBookingById(req: Request, res: Response, next: NextFunc
 
     await Promise.all([
       autoCheckOut({ bookingId: id }),
+      cancelNoShowCounterBookings({ bookingId: id }),
       cancelExpiredUnpaidBookings({ bookingId: id }),
       cancelExpiredAwaitingConfirmationBookings({ bookingId: id }),
     ]);
@@ -346,6 +419,7 @@ export async function getBookingById(req: Request, res: Response, next: NextFunc
             name: true,
             location: true,
             type: true,
+            allowedPaymentMethods: true,
             images: { where: { isPrimary: true }, take: 1, select: { url: true } },
           },
         },
@@ -371,9 +445,23 @@ export async function getBookingById(req: Request, res: Response, next: NextFunc
       return;
     }
 
+    const mappedBooking = {
+      ...booking,
+      room: booking.room
+        ? {
+            ...booking.room,
+            allowedPaymentMethods: parseAllowedPaymentMethods(booking.room.allowedPaymentMethods),
+          }
+        : booking.room,
+    };
+
     res.status(200).json({
       success: true,
-      data: { booking, adminConfirmTimeoutMinutes: ADMIN_CONFIRM_TIMEOUT_MINUTES },
+      data: {
+        booking: mappedBooking,
+        adminConfirmTimeoutMinutes: ADMIN_CONFIRM_TIMEOUT_MINUTES,
+        serverTime: new Date().toISOString(),
+      },
     });
   } catch (error) {
     next(error);
@@ -398,6 +486,7 @@ export async function getAllBookings(req: Request, res: Response, next: NextFunc
 
     await Promise.all([
       autoCheckOut(),
+      cancelNoShowCounterBookings(),
       cancelExpiredUnpaidBookings(),
       cancelExpiredAwaitingConfirmationBookings(),
     ]);
@@ -489,6 +578,9 @@ export async function updateBookingStatus(req: Request, res: Response, next: Nex
       return;
     }
 
+    const isCounterPayment = booking.paymentMethod === 'CASH';
+    const shouldMarkPaidOnConfirm = status === 'CONFIRMED' && !isCounterPayment;
+
     const txResult = await prisma.$transaction(async (tx) => {
       const shouldAutoRefundToWallet =
         status === 'CANCELLED' &&
@@ -499,7 +591,7 @@ export async function updateBookingStatus(req: Request, res: Response, next: Nex
         where: { id },
         data: {
           status,
-          ...(status === 'CONFIRMED' ? { paymentStatus: 'PAID' } : {}),
+          ...(shouldMarkPaidOnConfirm ? { paymentStatus: 'PAID' } : {}),
           ...(shouldAutoRefundToWallet ? { paymentStatus: 'REFUNDED' } : {}),
         },
       });
@@ -509,13 +601,23 @@ export async function updateBookingStatus(req: Request, res: Response, next: Nex
 
       // Đồng bộ thanh toán và hoàn tiền về ví (không ghi đè Room.status vì phòng trống tính theo quantity + ngày)
       if (status === 'CONFIRMED') {
-        await tx.payment.updateMany({
-          where: { bookingId: id },
-          data: {
-            status: 'PAID',
-            paidAt: new Date(),
-          },
-        });
+        if (shouldMarkPaidOnConfirm) {
+          await tx.payment.updateMany({
+            where: { bookingId: id },
+            data: {
+              status: 'PAID',
+              paidAt: new Date(),
+            },
+          });
+        } else {
+          // Thanh toán tại lễ tân: xác nhận giữ phòng nhưng vẫn giữ trạng thái chưa thanh toán cho tới khi khách đến nhận phòng
+          await tx.payment.updateMany({
+            where: { bookingId: id },
+            data: {
+              status: 'UNPAID',
+            },
+          });
+        }
       } else if (status === 'CANCELLED') {
         if (shouldAutoRefundToWallet) {
           const refundNote =
@@ -641,8 +743,13 @@ export async function updateBookingStatus(req: Request, res: Response, next: Nex
       let notifType: 'BOOKING' | 'WALLET' = 'BOOKING';
 
       if (status === 'CONFIRMED') {
-        notifTitle = 'Đơn đặt phòng đã được xác nhận! ✅';
-        notifMessage = `Phòng "${booking.room.name}" của bạn đã được xác nhận thành công. Hẹn gặp bạn vào ngày ${booking.checkInDate.toLocaleDateString('vi-VN')}.`;
+        if (isCounterPayment) {
+          notifTitle = 'Đơn đặt phòng đã được xác nhận giữ phòng! ✅';
+          notifMessage = `Phòng "${booking.room.name}" đã được giữ cho bạn. Quý khách vui lòng thanh toán tại quầy lễ tân khi đến nhận phòng vào ngày ${booking.checkInDate.toLocaleDateString('vi-VN')}.`;
+        } else {
+          notifTitle = 'Đơn đặt phòng đã được xác nhận! ✅';
+          notifMessage = `Phòng "${booking.room.name}" của bạn đã được xác nhận thành công. Hẹn gặp bạn vào ngày ${booking.checkInDate.toLocaleDateString('vi-VN')}.`;
+        }
       } else if (status === 'CANCELLED') {
         if (autoRefunded) {
           const formattedAmount = Number(booking.totalPrice).toLocaleString('vi-VN');
@@ -716,6 +823,116 @@ export async function cancelBooking(req: Request, res: Response, next: NextFunct
     });
 
     res.status(200).json({ success: true, message: 'Hủy đặt phòng thành công' });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PUT /api/bookings/:id/mark-paid [Admin]
+ * Admin / Lễ tân xác nhận đã thu tiền trực tiếp khi khách đến nhận phòng
+ */
+export async function markBookingAsPaid(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const { id } = req.params;
+
+    const booking = await prisma.booking.findUnique({
+      where: { id },
+      include: {
+        user: { select: { name: true, email: true } },
+        room: { select: { name: true } },
+      },
+    });
+
+    if (!booking) {
+      res.status(404).json({ success: false, message: 'Không tìm thấy booking' });
+      return;
+    }
+
+    if (booking.paymentStatus === 'PAID') {
+      res.status(400).json({
+        success: false,
+        message: 'Đơn đặt phòng này đã được thanh toán',
+        code: 'ALREADY_PAID',
+      });
+      return;
+    }
+
+    if (booking.paymentStatus === 'REFUNDED') {
+      res.status(400).json({
+        success: false,
+        message: 'Không thể xác nhận thu tiền cho đơn đã hoàn tiền',
+        code: 'INVALID_STATUS',
+      });
+      return;
+    }
+
+    if (!['CONFIRMED', 'COMPLETED'].includes(booking.status)) {
+      res.status(400).json({
+        success: false,
+        message: 'Chỉ có thể xác nhận thu tiền tại lễ tân cho đơn đã xác nhận giữ phòng hoặc hoàn thành',
+        code: 'INVALID_BOOKING_STATUS',
+      });
+      return;
+    }
+
+    const paidAt = new Date();
+    const method = booking.paymentMethod || 'CASH';
+
+    const updatedWithPayment = await prisma.$transaction(async (tx) => {
+      await tx.payment.upsert({
+        where: { bookingId: id },
+        create: {
+          bookingId: id,
+          method,
+          amount: booking.totalPrice,
+          status: 'PAID',
+          paidAt,
+        },
+        update: {
+          method,
+          status: 'PAID',
+          paidAt,
+        },
+      });
+
+      return tx.booking.update({
+        where: { id },
+        data: {
+          paymentStatus: 'PAID',
+          paymentMethod: method,
+        },
+        include: {
+          payment: {
+            select: {
+              method: true,
+              status: true,
+              submittedAt: true,
+              paidAt: true,
+            },
+          },
+        },
+      });
+    });
+
+    try {
+      const shortCode = id.slice(0, 8).toUpperCase();
+      const formattedAmount = Number(booking.totalPrice).toLocaleString('vi-VN');
+      await createNotification(
+        booking.userId,
+        'Thanh toán tại lễ tân thành công ✅',
+        `Lễ tân đã xác nhận thu đủ ${formattedAmount}đ cho đơn #${shortCode} (${booking.room.name}). Chúc bạn có kỳ nghỉ tuyệt vời!`,
+        'BOOKING'
+      );
+    } catch (notifError) {
+      console.error('Lỗi khi gửi thông báo xác nhận thu tiền lễ tân:', notifError);
+    }
+
+    res.status(200).json({
+      success: true,
+      message: 'Đã xác nhận thu tiền tại lễ tân thành công',
+      data: { booking: updatedWithPayment },
+    });
   } catch (error) {
     next(error);
   }

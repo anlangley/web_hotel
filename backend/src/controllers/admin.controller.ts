@@ -7,22 +7,29 @@ import prisma from '../lib/prisma';
  */
 export async function getDashboardStats(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const now = new Date();
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+    const vnNow = new Date(Date.now() + VN_OFFSET_MS);
+    const startOfDayVn = new Date(
+      Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate()) - VN_OFFSET_MS
+    );
+    const startOfMonthVn = new Date(
+      Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), 1) - VN_OFFSET_MS
+    );
 
     const [roomsCount, bookingsToday, revenueResult, usersCount] = await Promise.all([
       prisma.room.count(),
       prisma.booking.count({
         where: {
-          createdAt: { gte: startOfDay },
+          createdAt: { gte: startOfDayVn },
+          status: { not: 'CANCELLED' },
         },
       }),
-      prisma.booking.aggregate({
-        _sum: { totalPrice: true },
+      prisma.payment.aggregate({
+        _sum: { amount: true },
         where: {
-          paymentStatus: 'PAID',
-          updatedAt: { gte: startOfMonth },
+          status: 'PAID',
+          paidAt: { gte: startOfMonthVn },
+          booking: { status: { not: 'CANCELLED' } },
         },
       }),
       prisma.user.count(),
@@ -33,7 +40,7 @@ export async function getDashboardStats(req: Request, res: Response, next: NextF
       data: {
         roomsCount,
         bookingsToday,
-        monthlyRevenue: Number(revenueResult._sum.totalPrice || 0),
+        monthlyRevenue: Number(revenueResult._sum.amount || 0),
         usersCount,
       },
     });
@@ -48,9 +55,29 @@ export async function getDashboardStats(req: Request, res: Response, next: NextF
  */
 export async function getAllUsers(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { page = 1, limit = 10 } = req.query;
-    const pageNumber = Number(page);
-    const limitNumber = Number(limit);
+    const rawPage = req.query.page;
+    const rawLimit = req.query.limit;
+
+    let pageNumber = 1;
+    if (rawPage !== undefined) {
+      const parsedPage = Number(rawPage);
+      if (!Number.isInteger(parsedPage) || parsedPage < 1) {
+        res.status(400).json({ success: false, message: 'Tham số page phải là số nguyên dương' });
+        return;
+      }
+      pageNumber = parsedPage;
+    }
+
+    let limitNumber = 10;
+    if (rawLimit !== undefined) {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+        res.status(400).json({ success: false, message: 'Tham số limit phải là số nguyên từ 1 đến 100' });
+        return;
+      }
+      limitNumber = parsedLimit;
+    }
+
     const skip = (pageNumber - 1) * limitNumber;
 
     const [users, total] = await Promise.all([
