@@ -24,6 +24,18 @@ export const NotificationCenter: React.FC = () => {
     fetchNotifications();
   }, []);
 
+  useEffect(() => {
+    const handleRealtime = (e: Event) => {
+      const notif = (e as CustomEvent<NotificationItem>).detail;
+      if (!notif?.id) return;
+      setNotifications((prev) =>
+        prev.some((n) => n.id === notif.id) ? prev : [notif, ...prev]
+      );
+    };
+    window.addEventListener('luxstay:notification', handleRealtime);
+    return () => window.removeEventListener('luxstay:notification', handleRealtime);
+  }, []);
+
   const fetchNotifications = async () => {
     setIsLoading(true);
     try {
@@ -40,8 +52,9 @@ export const NotificationCenter: React.FC = () => {
 
   const handleMarkAllRead = async () => {
     try {
-      await apiClient.put('/notifications/read-all');
+      await apiClient.patch('/notifications/read-all');
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      window.dispatchEvent(new CustomEvent('luxstay:notifications-read'));
     } catch (err) {
       console.error('Error mark read all:', err);
     }
@@ -49,8 +62,9 @@ export const NotificationCenter: React.FC = () => {
 
   const handleMarkRead = async (id: string) => {
     try {
-      await apiClient.put(`/notifications/${id}/read`);
+      await apiClient.patch(`/notifications/${id}/read`);
       setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+      window.dispatchEvent(new CustomEvent('luxstay:notifications-read'));
     } catch (err) {
       console.error('Error mark read:', err);
     }

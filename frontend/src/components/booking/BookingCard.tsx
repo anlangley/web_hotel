@@ -5,6 +5,7 @@ import { Card } from '../ui/Card';
 import { StatusBadge } from '../ui/StatusBadge';
 import { PriceTag } from '../ui/PriceTag';
 import { Button } from '../ui/Button';
+import { normalizeImageUrl } from '../../utils/image';
 import './BookingCard.css';
 
 export const BOOKING_HOLD_TIME_MS = 10 * 60 * 1000;
@@ -73,6 +74,13 @@ function getRefundBadgeStatus(refundStatus: string): string {
   return 'REFUND_PENDING';
 }
 
+function formatPaymentMethod(method?: string | null): string {
+  if (method === 'CASH') return 'Thanh toán tại lễ tân';
+  if (method === 'VIETQR') return 'Chuyển khoản VietQR';
+  if (method === 'WALLET') return 'Ví LuxStay';
+  return method || '';
+}
+
 export const BookingCard: React.FC<BookingCardProps> = ({
   booking,
   nowMs = Date.now(),
@@ -89,7 +97,8 @@ export const BookingCard: React.FC<BookingCardProps> = ({
   const getThumbnail = (): string => {
     if (booking.room.images && booking.room.images.length > 0) {
       const first = booking.room.images[0];
-      return typeof first === 'string' ? first : first.url;
+      const rawUrl = typeof first === 'string' ? first : first.url;
+      return normalizeImageUrl(rawUrl) || '/images/room1.jpg';
     }
     return '/images/room1.jpg';
   };
@@ -219,11 +228,29 @@ export const BookingCard: React.FC<BookingCardProps> = ({
                 <FaCreditCard className="booking-meta-icon" />
                 <div>
                   <div className="meta-label">Phương thức</div>
-                  <div className="meta-val">{booking.paymentMethod}</div>
+                  <div className="meta-val">{formatPaymentMethod(booking.paymentMethod)}</div>
                 </div>
               </div>
             )}
           </div>
+
+          {effectiveStatus === 'CONFIRMED' &&
+            booking.paymentMethod === 'CASH' &&
+            booking.paymentStatus === 'UNPAID' && (
+              <div
+                style={{
+                  backgroundColor: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  color: '#065F46',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '0.86rem',
+                  marginBottom: '14px',
+                }}
+              >
+                Phòng đã được xác nhận giữ chỗ. Quý khách thanh toán trực tiếp tại quầy lễ tân khi đến nhận phòng.
+              </div>
+            )}
 
           {effectiveStatus === 'CANCELLED' && refundReq && (
             <div className={`booking-refund-notice ${refundReq.status.toLowerCase()}`}>

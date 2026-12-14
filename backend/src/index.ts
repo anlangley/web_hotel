@@ -31,7 +31,11 @@ import { initJobs } from './jobs/booking.jobs';
 const app = express();
 
 // ─── Security Headers ─────────────────────────
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 
 // ─── CORS ─────────────────────────────────────
 app.use(
@@ -73,7 +77,15 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
 // ─── Static Files (Uploads) ───────────────────
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
+app.use(
+  '/uploads',
+  (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    next();
+  },
+  express.static(path.join(__dirname, '../uploads'))
+);
 
 // ─── Logger ───────────────────────────────────
 if (env.NODE_ENV !== 'test') {

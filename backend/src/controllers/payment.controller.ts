@@ -9,6 +9,10 @@ import {
 import { getOrCreateLockedWalletInTx } from './wallet.controller';
 import { createNotification, notifyAdmins } from '../utils/notification.helper';
 import { sendBookingConfirmationEmail, sendWalletPaymentOtpEmail } from '../services/email.service';
+import {
+  isPaymentMethodAllowedForRoom,
+  parseAllowedPaymentMethods,
+} from '../utils/room-payment.helper';
 
 const WALLET_OTP_TTL_MINUTES = 5;
 const WALLET_OTP_TTL_MS = WALLET_OTP_TTL_MINUTES * 60 * 1000;
@@ -51,7 +55,7 @@ export async function createVietQRPaymentRequest(
     // Lấy booking và kiểm tra quyền
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
-      include: { room: { select: { name: true } } },
+      include: { room: { select: { name: true, allowedPaymentMethods: true } } },
     });
 
     if (!booking) {
@@ -64,6 +68,18 @@ export async function createVietQRPaymentRequest(
       return;
     }
 
+    if (!isPaymentMethodAllowedForRoom(booking.room.allowedPaymentMethods, 'VIETQR')) {
+      res.status(400).json({
+        success: false,
+        message: 'Phòng này không hỗ trợ thanh toán chuyển khoản VietQR',
+        code: 'PAYMENT_METHOD_NOT_ALLOWED',
+        data: {
+          allowedPaymentMethods: parseAllowedPaymentMethods(booking.room.allowedPaymentMethods),
+        },
+      });
+      return;
+    }
+
     if (booking.paymentStatus === 'PAID') {
       res.status(400).json({ success: false, message: 'Booking này đã được thanh toán' });
       return;
@@ -73,10 +89,7 @@ export async function createVietQRPaymentRequest(
       booking.status === 'AWAITING_PAYMENT' &&
       Date.now() - booking.createdAt.getTime() >= BOOKING_HOLD_TIME_MS
     ) {
-      await prisma.booking.update({
-        where: { id: bookingId },
-        data: { status: 'CANCELLED' },
-      });
+      await cancelExpiredUnpaidBookings({ bookingId });
       res.status(400).json({
         success: false,
         message: 'Đơn đặt phòng đã quá hạn thanh toán 10 phút và đã bị hủy',
@@ -147,7 +160,7 @@ export async function createVietQRPaymentRequest(
   }
 }
 
-const ALLOWED_CONFIRM_METHODS = ['VIETQR', 'MOMO', 'CASH'] as const;
+const ALLOWED_CONFIRM_METHODS = ['VIETQR', 'CASH'] as const;
 
 /**
  * POST /api/payments/confirm
@@ -169,6 +182,7 @@ export async function confirmPayment(
 
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
+      include: { room: { select: { name: true, allowedPaymentMethods: true } } },
     });
 
     if (!booking || booking.userId !== userId) {
@@ -195,10 +209,7 @@ export async function confirmPayment(
       booking.status === 'AWAITING_PAYMENT' &&
       Date.now() - booking.createdAt.getTime() >= BOOKING_HOLD_TIME_MS
     ) {
-      await prisma.booking.update({
-        where: { id: bookingId },
-        data: { status: 'CANCELLED' },
-      });
+      await cancelExpiredUnpaidBookings({ bookingId });
       res.status(400).json({
         success: false,
         message: 'Đơn đặt phòng đã quá hạn thanh toán 10 phút và đã bị hủy',
@@ -223,6 +234,21 @@ export async function confirmPayment(
         ? method.toUpperCase()
         : booking.paymentMethod || 'VIETQR';
 
+    if (!isPaymentMethodAllowedForRoom(booking.room.allowedPaymentMethods, normalizedMethod)) {
+      res.status(400).json({
+        success: false,
+        message:
+          normalizedMethod === 'CASH'
+            ? 'Phòng này không hỗ trợ thanh toán tại lễ tân'
+            : 'Phòng này không hỗ trợ phương thức thanh toán đã chọn',
+        code: 'PAYMENT_METHOD_NOT_ALLOWED',
+        data: {
+          allowedPaymentMethods: parseAllowedPaymentMethods(booking.room.allowedPaymentMethods),
+        },
+      });
+      return;
+    }
+
     const submittedAt = new Date();
 
     // Cập nhật trạng thái sang AWAITING_CONFIRMATION để chờ Admin xác nhận
@@ -231,7 +257,7 @@ export async function confirmPayment(
         where: { id: bookingId },
         data: { 
           status: 'AWAITING_CONFIRMATION',
-          paymentStatus: 'UNPAID', // Vẫn là UNPAID cho đến khi Admin duyệt
+          paymentStatus: 'UNPAID', // Vẫn là UNPAID cho đến khi Admin duyệt (hoặc khách trả tại lễ tân khi đến nơi)
           paymentMethod: normalizedMethod,
         },
       }),
@@ -249,19 +275,28 @@ export async function confirmPayment(
       }),
     ]);
 
+    const shortCode = bookingId.slice(0, 8).toUpperCase();
+    const formattedAmount = Number(booking.totalPrice).toLocaleString('vi-VN');
     if (normalizedMethod === 'VIETQR') {
-      const shortCode = bookingId.slice(0, 8).toUpperCase();
-      const formattedAmount = Number(booking.totalPrice).toLocaleString('vi-VN');
       void notifyAdmins(
         'Có đơn chuyển khoản VietQR chờ duyệt',
         `Đơn #${shortCode} (${formattedAmount}đ) vừa báo đã chuyển khoản VietQR và đang chờ Admin xác nhận.`,
+        'BOOKING'
+      );
+    } else if (normalizedMethod === 'CASH') {
+      void notifyAdmins(
+        'Có đơn đặt phòng thanh toán tại lễ tân chờ xác nhận',
+        `Đơn #${shortCode} (${formattedAmount}đ) chọn thanh toán tại lễ tân và đang chờ Admin xác nhận giữ phòng.`,
         'BOOKING'
       );
     }
 
     res.status(200).json({
       success: true,
-      message: 'Hệ thống đã ghi nhận xác nhận của bạn. Vui lòng chờ Admin kiểm tra và duyệt.'
+      message:
+        normalizedMethod === 'CASH'
+          ? 'Yêu cầu giữ phòng và thanh toán tại lễ tân đã được ghi nhận. Vui lòng chờ Admin xác nhận giữ phòng.'
+          : 'Hệ thống đã ghi nhận xác nhận của bạn. Vui lòng chờ Admin kiểm tra và duyệt.',
     });
   } catch (error) {
     next(error);
@@ -356,13 +391,25 @@ export async function requestWalletPaymentOtp(
     const booking = await prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
-        room: { select: { name: true } },
+        room: { select: { name: true, allowedPaymentMethods: true } },
         user: { select: { name: true, email: true } },
       },
     });
 
     if (!booking || booking.userId !== userId) {
       res.status(404).json({ success: false, message: 'Không tìm thấy đơn đặt phòng' });
+      return;
+    }
+
+    if (!isPaymentMethodAllowedForRoom(booking.room.allowedPaymentMethods, 'WALLET')) {
+      res.status(400).json({
+        success: false,
+        message: 'Phòng này không hỗ trợ thanh toán bằng Ví LuxStay',
+        code: 'PAYMENT_METHOD_NOT_ALLOWED',
+        data: {
+          allowedPaymentMethods: parseAllowedPaymentMethods(booking.room.allowedPaymentMethods),
+        },
+      });
       return;
     }
 
@@ -375,10 +422,7 @@ export async function requestWalletPaymentOtp(
       booking.status === 'AWAITING_PAYMENT' &&
       Date.now() - booking.createdAt.getTime() >= BOOKING_HOLD_TIME_MS
     ) {
-      await prisma.booking.update({
-        where: { id: bookingId },
-        data: { status: 'CANCELLED' },
-      });
+      await cancelExpiredUnpaidBookings({ bookingId });
       res.status(400).json({
         success: false,
         message: 'Đơn đặt phòng đã quá hạn thanh toán 10 phút và đã bị hủy',
@@ -502,13 +546,27 @@ export async function payWithWallet(
     const existingBooking = await prisma.booking.findUnique({
       where: { id: bookingId },
       include: {
-        room: { select: { name: true } },
+        room: { select: { name: true, allowedPaymentMethods: true } },
         user: { select: { name: true, email: true } },
       },
     });
 
     if (!existingBooking || existingBooking.userId !== userId) {
       res.status(404).json({ success: false, message: 'Không tìm thấy đơn đặt phòng' });
+      return;
+    }
+
+    if (!isPaymentMethodAllowedForRoom(existingBooking.room.allowedPaymentMethods, 'WALLET')) {
+      res.status(400).json({
+        success: false,
+        message: 'Phòng này không hỗ trợ thanh toán bằng Ví LuxStay',
+        code: 'PAYMENT_METHOD_NOT_ALLOWED',
+        data: {
+          allowedPaymentMethods: parseAllowedPaymentMethods(
+            existingBooking.room.allowedPaymentMethods
+          ),
+        },
+      });
       return;
     }
 
@@ -521,10 +579,7 @@ export async function payWithWallet(
       existingBooking.status === 'AWAITING_PAYMENT' &&
       Date.now() - existingBooking.createdAt.getTime() >= BOOKING_HOLD_TIME_MS
     ) {
-      await prisma.booking.update({
-        where: { id: bookingId },
-        data: { status: 'CANCELLED' },
-      });
+      await cancelExpiredUnpaidBookings({ bookingId });
       res.status(400).json({
         success: false,
         message: 'Đơn đặt phòng đã quá hạn thanh toán 10 phút và đã bị hủy',

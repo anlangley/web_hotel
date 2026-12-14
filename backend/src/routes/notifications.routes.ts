@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { 
+  streamNotifications,
   getNotifications, 
   markAsRead, 
   markAllAsRead, 
@@ -13,6 +14,7 @@ const router = Router();
 // Tất cả các route thông báo đều yêu cầu đăng nhập
 router.use(authenticate);
 
+router.get('/stream', streamNotifications);
 router.get('/', getNotifications);
 router.get('/unread-count', getUnreadCount);
 router.patch('/read-all', markAllAsRead);

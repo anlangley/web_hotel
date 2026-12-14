@@ -4,6 +4,8 @@ import { apiClient } from '../../services/api';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { ActionMenu } from '../../components/admin/ActionMenu';
+import { normalizeImageUrl } from '../../utils/image';
 import './Admin.css';
 
 export const AdminUsers: React.FC = () => {
@@ -97,7 +99,7 @@ export const AdminUsers: React.FC = () => {
                 <th>Số lượt đặt phòng</th>
                 <th>Ngày tham gia</th>
                 <th>Vai trò</th>
-                <th>Đổi vai trò</th>
+                <th className="admin-actions-col">Thao tác</th>
               </tr>
             </thead>
             <tbody>
@@ -123,7 +125,7 @@ export const AdminUsers: React.FC = () => {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <div className="admin-user-avatar">
                           {user.avatarUrl ? (
-                            <img src={user.avatarUrl} alt={user.name} />
+                            <img src={normalizeImageUrl(user.avatarUrl)} alt={user.name} />
                           ) : (
                             <span>{(user.name || user.email)[0].toUpperCase()}</span>
                           )}
@@ -144,16 +146,29 @@ export const AdminUsers: React.FC = () => {
                         {user.role === 'ADMIN' ? <><FaUserShield /> ADMIN</> : <><FaUser /> USER</>}
                       </Badge>
                     </td>
-                    <td>
-                      <select
-                        value={user.role}
+                    <td className="admin-actions-col">
+                      <ActionMenu
+                        isLoading={updatingId === user.id}
                         disabled={updatingId === user.id}
-                        onChange={(e) => handleRoleChange(user.id, e.target.value)}
-                        className="admin-status-dropdown"
-                      >
-                        <option value="USER">USER (Khách hàng)</option>
-                        <option value="ADMIN">ADMIN (Quản trị)</option>
-                      </select>
+                        ariaLabel={`Thao tác người dùng ${user.name || user.email}`}
+                        items={[
+                          user.role !== 'ADMIN'
+                            ? {
+                                key: 'make-admin',
+                                label: 'Nâng lên Quản trị viên (ADMIN)',
+                                icon: <FaUserShield />,
+                                variant: 'accent',
+                                onClick: () => void handleRoleChange(user.id, 'ADMIN'),
+                              }
+                            : {
+                                key: 'make-user',
+                                label: 'Chuyển về Khách hàng (USER)',
+                                icon: <FaUser />,
+                                variant: 'danger',
+                                onClick: () => void handleRoleChange(user.id, 'USER'),
+                              },
+                        ]}
+                      />
                     </td>
                   </tr>
                 ))

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   FaHotel,
@@ -11,8 +11,15 @@ import {
   FaChevronDown,
   FaCrown,
   FaWallet,
+  FaBell,
+  FaTimes,
 } from 'react-icons/fa';
 import { useAuth } from '../../hooks/useAuth';
+import { apiClient } from '../../services/api';
+import {
+  useNotificationStream,
+  type RealtimeNotificationPayload,
+} from '../../hooks/useNotificationStream';
 import { Button } from '../ui/Button';
 import { normalizeImageUrl } from '../../utils/image';
 import './Header.css';
@@ -22,6 +29,72 @@ export const Header: React.FC = () => {
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [toastNotif, setToastNotif] = useState<RealtimeNotificationPayload | null>(null);
+
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+
+  const fetchUnreadCount = useCallback(async () => {
+    if (!user) {
+      setUnreadCount(0);
+      return;
+    }
+    try {
+      const res = await apiClient.get('/notifications/unread-count');
+      if (res.data?.success) {
+        setUnreadCount(Number(res.data.data?.count || 0));
+      }
+    } catch {
+      // ignore
+    }
+  }, [user]);
+
+  useEffect(() => {
+    seenNotifIdsRef.current.clear();
+    void fetchUnreadCount();
+  }, [fetchUnreadCount]);
+
+  useEffect(() => {
+    const handleSyncUnread = () => {
+      void fetchUnreadCount();
+    };
+    window.addEventListener('luxstay:notifications-read', handleSyncUnread);
+    window.addEventListener('luxstay:notifications-sync', handleSyncUnread);
+    return () => {
+      window.removeEventListener('luxstay:notifications-read', handleSyncUnread);
+      window.removeEventListener('luxstay:notifications-sync', handleSyncUnread);
+    };
+  }, [fetchUnreadCount]);
+
+  useNotificationStream(
+    !!user,
+    useCallback((notif) => {
+      if (notif.id && seenNotifIdsRef.current.has(notif.id)) return;
+      if (notif.id) seenNotifIdsRef.current.add(notif.id);
+      setUnreadCount((prev) => prev + 1);
+      setToastNotif(notif);
+    }, []),
+    user?.id
+  );
+
+  useEffect(() => {
+    if (!toastNotif) return;
+    const timer = setTimeout(() => setToastNotif(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toastNotif]);
+
+  const handleToastClick = (notif: RealtimeNotificationPayload) => {
+    setToastNotif(null);
+    if (notif.type === 'PROMOTION') {
+      navigate('/rooms');
+    } else if (notif.type === 'WALLET') {
+      navigate('/profile/wallet');
+    } else if (notif.type === 'BOOKING' || notif.type === 'REFUND') {
+      navigate('/history');
+    } else {
+      navigate('/profile/notifications');
+    }
+  };
 
   useEffect(() => {
     const handleScroll = () => {
@@ -75,19 +148,36 @@ export const Header: React.FC = () => {
 
         {/* Header Right Actions */}
         <div className="header-actions">
-          {/* Concierge Hotline */}
-          <a href="tel:19006868" className="header-hotline" title="Hotline hỗ trợ 24/7">
-            <div className="hotline-icon">
-              <FaPhoneAlt />
-            </div>
-            <div className="hotline-info">
-              <span className="hotline-label">Hỗ trợ 24/7</span>
-              <span className="hotline-number">1900 6868</span>
-            </div>
-          </a>
+          {/* Concierge Hotline (chỉ hiển thị cho khách/user, ẩn với Admin để thanh menu gọn 1 dòng) */}
+          {user?.role !== 'ADMIN' && (
+            <a href="tel:19006868" className="header-hotline" title="Hotline hỗ trợ 24/7">
+              <div className="hotline-icon">
+                <FaPhoneAlt />
+              </div>
+              <div className="hotline-info">
+                <span className="hotline-label">Hỗ trợ 24/7</span>
+                <span className="hotline-number">1900 6868</span>
+              </div>
+            </a>
+          )}
 
           {user ? (
-            <div className="user-menu-container">
+            <>
+              <Link
+                to="/profile/notifications"
+                className="header-notif-bell"
+                title="Thông báo"
+                aria-label="Trung tâm thông báo"
+              >
+                <FaBell />
+                {unreadCount > 0 && (
+                  <span className="header-notif-badge">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </Link>
+
+              <div className="user-menu-container">
               <button
                 className={`user-profile-button ${dropdownOpen ? 'open' : ''}`}
                 onClick={() => setDropdownOpen(!dropdownOpen)}
@@ -157,7 +247,8 @@ export const Header: React.FC = () => {
                   </div>
                 </>
               )}
-            </div>
+              </div>
+            </>
           ) : (
             <div className="auth-buttons">
               <Link to="/login">
@@ -174,6 +265,33 @@ export const Header: React.FC = () => {
           )}
         </div>
       </div>
+
+      {toastNotif && (
+        <div
+          className="realtime-toast"
+          role="alert"
+          onClick={() => handleToastClick(toastNotif)}
+        >
+          <div className="realtime-toast-icon">
+            <FaBell />
+          </div>
+          <div className="realtime-toast-content">
+            <div className="realtime-toast-title">{toastNotif.title}</div>
+            <div className="realtime-toast-msg">{toastNotif.message}</div>
+          </div>
+          <button
+            type="button"
+            className="realtime-toast-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              setToastNotif(null);
+            }}
+            aria-label="Đóng thông báo"
+          >
+            <FaTimes />
+          </button>
+        </div>
+      )}
     </header>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { FaPlus, FaEdit, FaTrash, FaBed, FaSearch } from 'react-icons/fa';
+import { FaPlus, FaEdit, FaTrash, FaBed, FaSearch, FaEye } from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -8,6 +8,8 @@ import { PriceTag } from '../../components/ui/PriceTag';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { ConfirmModal } from '../../components/feedback/ConfirmModal';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { ActionMenu } from '../../components/admin/ActionMenu';
+import { normalizeImageUrl } from '../../utils/image';
 import './Admin.css';
 
 export const AdminRooms: React.FC = () => {
@@ -26,7 +28,7 @@ export const AdminRooms: React.FC = () => {
   const fetchRooms = async () => {
     setIsLoading(true);
     try {
-      const res = await apiClient.get('/rooms');
+      const res = await apiClient.get('/admin/rooms?limit=100');
       if (res.data?.success) {
         setRooms(res.data.data.rooms || []);
       }
@@ -101,34 +103,36 @@ export const AdminRooms: React.FC = () => {
                 <th>Địa điểm</th>
                 <th>Giá / Đêm</th>
                 <th>Sức chứa</th>
+                <th>Thanh toán</th>
                 <th>Trạng thái</th>
-                <th>Hành động</th>
+                <th className="admin-actions-col">Thao tác</th>
               </tr>
             </thead>
             <tbody>
               {isLoading ? (
                 [1, 2, 3, 4].map((n) => (
                   <tr key={n}>
-                    <td colSpan={8}>
+                    <td colSpan={9}>
                       <Skeleton height="36px" />
                     </td>
                   </tr>
                 ))
               ) : filteredRooms.length === 0 ? (
                 <tr>
-                  <td colSpan={8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
                     <FaBed size={32} style={{ color: 'var(--text-light)', marginBottom: '8px' }} />
                     <p>Không có phòng nào phù hợp</p>
                   </td>
                 </tr>
               ) : (
                 filteredRooms.map((room) => {
-                  const thumbnail =
+                  const rawThumbnail =
                     room.images && room.images.length > 0
                       ? typeof room.images[0] === 'string'
                         ? room.images[0]
                         : room.images[0].url
-                      : '/images/room1.jpg';
+                      : '';
+                  const thumbnail = normalizeImageUrl(rawThumbnail) || '/images/room1.jpg';
 
                   return (
                     <tr key={room.id}>
@@ -156,27 +160,73 @@ export const AdminRooms: React.FC = () => {
                         {room.capacityAdults} người lớn{room.capacityChildren ? `, ${room.capacityChildren} trẻ em` : ''}
                       </td>
                       <td>
-                        <StatusBadge status={room.status || 'AVAILABLE'} />
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                          {(Array.isArray(room.allowedPaymentMethods) && room.allowedPaymentMethods.length > 0
+                            ? room.allowedPaymentMethods
+                            : ['VIETQR', 'WALLET']
+                          ).map((method: string) => {
+                            const labelMap: Record<string, string> = {
+                              VIETQR: 'VietQR',
+                              WALLET: 'Ví',
+                              CASH: 'Lễ tân',
+                            };
+                            const bgMap: Record<string, string> = {
+                              VIETQR: '#EFF6FF',
+                              WALLET: '#FEF3C7',
+                              CASH: '#ECFDF5',
+                            };
+                            const colorMap: Record<string, string> = {
+                              VIETQR: '#1D4ED8',
+                              WALLET: '#B45309',
+                              CASH: '#047857',
+                            };
+                            return (
+                              <span
+                                key={method}
+                                style={{
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  backgroundColor: bgMap[method] || '#F3F4F6',
+                                  color: colorMap[method] || '#374151',
+                                }}
+                              >
+                                {labelMap[method] || method}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </td>
                       <td>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => navigate(`/admin/rooms/add?editId=${room.id}`)}
-                            title="Sửa phòng"
-                          >
-                            <FaEdit color="var(--secondary)" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setDeleteId(room.id)}
-                            title="Xóa phòng"
-                          >
-                            <FaTrash color="var(--danger)" />
-                          </Button>
-                        </div>
+                        <StatusBadge status={room.status || 'AVAILABLE'} />
+                      </td>
+                      <td className="admin-actions-col">
+                        <ActionMenu
+                          ariaLabel={`Thao tác phòng ${room.name}`}
+                          items={[
+                            {
+                              key: 'view',
+                              label: 'Xem trang phòng',
+                              icon: <FaEye />,
+                              onClick: () => navigate(`/rooms/${room.id}`),
+                            },
+                            {
+                              key: 'edit',
+                              label: 'Chỉnh sửa phòng',
+                              icon: <FaEdit />,
+                              onClick: () => navigate(`/admin/rooms/add?editId=${room.id}`),
+                            },
+                            {
+                              key: 'delete',
+                              label: 'Xóa phòng',
+                              icon: <FaTrash />,
+                              variant: 'danger',
+                              dividerBefore: true,
+                              onClick: () => setDeleteId(room.id),
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   );

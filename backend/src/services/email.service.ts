@@ -5,6 +5,16 @@ import { env } from '../config/env';
 // EMAIL SERVICE — Nodemailer
 // ══════════════════════════════════════════════
 
+function escapeHtml(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 const transporter = nodemailer.createTransport({
   host: env.EMAIL_HOST,
   port: env.EMAIL_PORT,
@@ -76,12 +86,13 @@ export async function sendVerificationEmail(
   name: string,
   verifyUrl: string
 ): Promise<void> {
+  const safeName = escapeHtml(name);
   const html = baseTemplate(`
     <p class="title">Xác thực tài khoản của bạn 📧</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${safeName}</span>,</p>
     <p class="text">Chào mừng bạn đến với <strong>LuxStay Hotel</strong>! Vui lòng nhấn vào nút bên dưới để xác thực địa chỉ email và kích hoạt tài khoản của bạn.</p>
     <div style="text-align: center;">
-      <a href="${verifyUrl}" class="btn">✓ Xác Thực Email Ngay</a>
+      <a href="${escapeHtml(verifyUrl)}" class="btn">✓ Xác Thực Email Ngay</a>
     </div>
     <p class="warning">⏰ Link xác thực sẽ hết hạn sau <strong>24 giờ</strong>.</p>
     <p class="warning">Nếu bạn không đăng ký tài khoản này, vui lòng bỏ qua email này.</p>
@@ -105,11 +116,11 @@ export async function sendPasswordResetEmail(
 ): Promise<void> {
   const html = baseTemplate(`
     <p class="title">Đặt lại mật khẩu 🔐</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${escapeHtml(name)}</span>,</p>
     <p class="text">Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn. Vui lòng sử dụng mã xác thực bên dưới để hoàn tất quá trình:</p>
     <div class="code-box">
       <div style="font-size: 13px; color: #6B7280; margin-bottom: 8px;">MÃ XÁC THỰC</div>
-      <div class="code">${token}</div>
+      <div class="code">${escapeHtml(token)}</div>
     </div>
     <p class="text">Nhập mã này vào ứng dụng để đặt lại mật khẩu của bạn.</p>
     <p class="warning">⏰ Mã xác thực sẽ hết hạn sau <strong>15 phút</strong>.</p>
@@ -139,20 +150,21 @@ export async function sendBookingConfirmationEmail(
     guests: number;
   }
 ): Promise<void> {
+  const shortCode = escapeHtml(booking.id.slice(0, 8).toUpperCase());
   const html = baseTemplate(`
     <p class="title">Đặt phòng thành công! 🎉</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${escapeHtml(name)}</span>,</p>
     <p class="text">Đặt phòng của bạn đã được xác nhận. Dưới đây là thông tin chi tiết:</p>
     <div class="code-box">
       <div style="font-size: 13px; color: #6B7280; margin-bottom: 8px;">MÃ ĐẶT PHÒNG</div>
-      <div class="code">#${booking.id.slice(-8).toUpperCase()}</div>
+      <div class="code">#${shortCode}</div>
     </div>
     <table style="width:100%; border-collapse:collapse; margin-top: 16px;">
-      <tr><td style="padding: 10px 0; color: #6B7280; width: 50%;">Phòng</td><td style="font-weight:600; color: #1B1F3B;">${booking.roomName}</td></tr>
-      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Nhận phòng</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${booking.checkIn} (14:00)</td></tr>
-      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Trả phòng</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${booking.checkOut} (12:00)</td></tr>
-      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Số khách</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${booking.guests} người</td></tr>
-      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6; font-weight:700;">Tổng thanh toán</td><td style="color: #F59E0B; font-weight:800; font-size: 18px; border-top:1px solid #F3F4F6;">${booking.totalPrice}đ</td></tr>
+      <tr><td style="padding: 10px 0; color: #6B7280; width: 50%;">Phòng</td><td style="font-weight:600; color: #1B1F3B;">${escapeHtml(booking.roomName)}</td></tr>
+      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Nhận phòng</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${escapeHtml(booking.checkIn)} (14:00)</td></tr>
+      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Trả phòng</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${escapeHtml(booking.checkOut)} (12:00)</td></tr>
+      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6;">Số khách</td><td style="font-weight:600; color: #1B1F3B; border-top:1px solid #F3F4F6;">${escapeHtml(booking.guests)} người</td></tr>
+      <tr><td style="padding: 10px 0; color: #6B7280; border-top:1px solid #F3F4F6; font-weight:700;">Tổng thanh toán</td><td style="color: #F59E0B; font-weight:800; font-size: 18px; border-top:1px solid #F3F4F6;">${escapeHtml(booking.totalPrice)}đ</td></tr>
     </table>
     <p class="text" style="margin-top: 24px;">Cảm ơn bạn đã tin tưởng lựa chọn LuxStay! Chúc bạn có kỳ nghỉ tuyệt vời 🏨</p>
   `);
@@ -160,7 +172,7 @@ export async function sendBookingConfirmationEmail(
   await transporter.sendMail({
     from: env.EMAIL_FROM,
     to,
-    subject: `✦ LuxStay — Xác nhận đặt phòng #${booking.id.slice(-8).toUpperCase()}`,
+    subject: `✦ LuxStay — Xác nhận đặt phòng #${shortCode}`,
     html,
   });
 }
@@ -178,16 +190,16 @@ export async function sendAdminTimeoutRefundEmail(
     timeoutMinutes: number;
   }
 ): Promise<void> {
-  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const shortCode = escapeHtml(info.bookingId.slice(0, 8).toUpperCase());
   const html = baseTemplate(`
     <p class="title">Đơn đặt phòng đã hủy & chuyển sang hoàn tiền</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${escapeHtml(name)}</span>,</p>
     <p class="text">
-      Đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) thanh toán qua VietQR đã quá thời gian chờ xác nhận (${info.timeoutMinutes} phút) nên hệ thống đã tự động hủy đơn để giải phóng phòng.
+      Đơn đặt phòng <strong>#${shortCode}</strong> (${escapeHtml(info.roomName)}) thanh toán qua VietQR đã quá thời gian chờ xác nhận (${escapeHtml(info.timeoutMinutes)} phút) nên hệ thống đã tự động hủy đơn để giải phóng phòng.
     </p>
     <div class="code-box">
       <div style="font-size: 13px; color: #6B7280; margin-bottom: 6px;">SỐ TIỀN YÊU CẦU HOÀN VỀ VÍ LUXSTAY</div>
-      <div class="code" style="font-size: 26px; letter-spacing: 1px;">${info.amount}đ</div>
+      <div class="code" style="font-size: 26px; letter-spacing: 1px;">${escapeHtml(info.amount)}đ</div>
     </div>
     <p class="text">
       Yêu cầu hoàn tiền đã được gửi tự động tới Quản trị viên. Bạn có thể vào mục <strong>Tra cứu đặt phòng</strong> trên website để theo dõi trạng thái hoặc tải lên ảnh biên lai chuyển khoản để Admin đối soát nhanh hơn.
@@ -217,32 +229,37 @@ export async function sendRefundResultEmail(
     newBalance?: string;
   }
 ): Promise<void> {
-  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const shortCode = escapeHtml(info.bookingId.slice(0, 8).toUpperCase());
   const isRefunded = info.status === 'REFUNDED';
+  const safeName = escapeHtml(name);
+  const safeRoomName = escapeHtml(info.roomName);
+  const safeAmount = escapeHtml(info.amount);
+  const safeAdminNote = info.adminNote ? escapeHtml(info.adminNote) : '';
+  const safeNewBalance = info.newBalance ? escapeHtml(info.newBalance) : '';
 
   const html = baseTemplate(
     isRefunded
       ? `
     <p class="title">Hoàn tiền về Ví LuxStay thành công! 💰</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${safeName}</span>,</p>
     <p class="text">
-      Quản trị viên đã xác nhận giao dịch và hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) vào <strong>Ví LuxStay</strong> của bạn.
+      Quản trị viên đã xác nhận giao dịch và hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${safeRoomName}) vào <strong>Ví LuxStay</strong> của bạn.
     </p>
     <div class="code-box">
       <div style="font-size: 13px; color: #6B7280; margin-bottom: 6px;">SỐ TIỀN ĐÃ HOÀN</div>
-      <div class="code" style="font-size: 26px; letter-spacing: 1px; color: #059669;">+${info.amount}đ</div>
-      ${info.newBalance ? `<div style="font-size: 14px; color: #4B5563; margin-top: 8px;">Số dư ví hiện tại: <strong>${info.newBalance}đ</strong></div>` : ''}
+      <div class="code" style="font-size: 26px; letter-spacing: 1px; color: #059669;">+${safeAmount}đ</div>
+      ${safeNewBalance ? `<div style="font-size: 14px; color: #4B5563; margin-top: 8px;">Số dư ví hiện tại: <strong>${safeNewBalance}đ</strong></div>` : ''}
     </div>
-    ${info.adminNote ? `<p class="text">Ghi chú từ Quản trị viên: <em>${info.adminNote}</em></p>` : ''}
+    ${safeAdminNote ? `<p class="text">Ghi chú từ Quản trị viên: <em>${safeAdminNote}</em></p>` : ''}
     <p class="text">Bạn có thể dùng số dư Ví LuxStay để thanh toán ngay cho lần đặt phòng tiếp theo.</p>
   `
       : `
     <p class="title">Yêu cầu hoàn tiền chưa được duyệt</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${safeName}</span>,</p>
     <p class="text">
-      Yêu cầu hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) đã bị từ chối sau khi đối soát.
+      Yêu cầu hoàn tiền cho đơn đặt phòng <strong>#${shortCode}</strong> (${safeRoomName}) đã bị từ chối sau khi đối soát.
     </p>
-    ${info.adminNote ? `<div class="code-box" style="text-align:left;"><div style="font-size:12px;color:#6B7280;margin-bottom:4px;">LÝ DO TỪ QUẢN TRỊ VIÊN</div><div style="font-size:15px;color:#DC2626;font-weight:600;">${info.adminNote}</div></div>` : ''}
+    ${safeAdminNote ? `<div class="code-box" style="text-align:left;"><div style="font-size:12px;color:#6B7280;margin-bottom:4px;">LÝ DO TỪ QUẢN TRỊ VIÊN</div><div style="font-size:15px;color:#DC2626;font-weight:600;">${safeAdminNote}</div></div>` : ''}
     <p class="text">Nếu có nhầm lẫn, bạn có thể vào mục <strong>Tra cứu đặt phòng</strong> để bổ sung ảnh biên lai chuyển khoản và gửi lại yêu cầu.</p>
   `
   );
@@ -271,16 +288,16 @@ export async function sendWalletPaymentOtpEmail(
     expiresMinutes: number;
   }
 ): Promise<void> {
-  const shortCode = info.bookingId.slice(0, 8).toUpperCase();
+  const shortCode = escapeHtml(info.bookingId.slice(0, 8).toUpperCase());
   const html = baseTemplate(`
     <p class="title">Mã OTP xác nhận thanh toán Ví LuxStay 🔐</p>
-    <p class="text">Xin chào <span class="highlight">${name}</span>,</p>
+    <p class="text">Xin chào <span class="highlight">${escapeHtml(name)}</span>,</p>
     <p class="text">
-      Bạn vừa yêu cầu thanh toán đơn đặt phòng <strong>#${shortCode}</strong> (${info.roomName}) với số tiền <strong>${info.amount}đ</strong> bằng số dư <strong>Ví LuxStay</strong>.
+      Bạn vừa yêu cầu thanh toán đơn đặt phòng <strong>#${shortCode}</strong> (${escapeHtml(info.roomName)}) với số tiền <strong>${escapeHtml(info.amount)}đ</strong> bằng số dư <strong>Ví LuxStay</strong>.
     </p>
     <div class="code-box">
       <div style="font-size: 13px; color: #6B7280; margin-bottom: 8px;">MÃ XÁC NHẬN THANH TOÁN (OTP)</div>
-      <div class="code">${info.otp}</div>
+      <div class="code">${escapeHtml(info.otp)}</div>
     </div>
     <p class="warning">⏰ Mã OTP có hiệu lực trong <strong>${info.expiresMinutes} phút</strong> và chỉ sử dụng 1 lần.</p>
     <p class="warning">Tuyệt đối không chia sẻ mã này cho bất kỳ ai. Nếu bạn không thực hiện giao dịch này, vui lòng bỏ qua email và đổi mật khẩu ngay.</p>

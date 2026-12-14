@@ -6,14 +6,41 @@ import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { PageHeader } from '../../components/layout/PageHeader';
+import { normalizeImageUrl } from '../../utils/image';
 import './Admin.css';
 
-const ROOM_TYPES = ['Phòng Đơn', 'Phòng Đôi', 'Suite', 'VIP'];
+const ROOM_TYPES = [
+  { value: 'SINGLE', label: 'Phòng Đơn' },
+  { value: 'DOUBLE', label: 'Phòng Đôi' },
+  { value: 'SUITE', label: 'Suite' },
+  { value: 'VIP', label: 'VIP' },
+] as const;
+
 const STATUS_OPTIONS = [
   { value: 'AVAILABLE', label: 'Còn phòng (Sẵn sàng)' },
+  { value: 'OCCUPIED', label: 'Đang sử dụng' },
   { value: 'MAINTENANCE', label: 'Bảo trì' },
-  { value: 'BOOKED', label: 'Hết phòng' },
-];
+] as const;
+
+const PAYMENT_METHOD_OPTIONS = [
+  {
+    value: 'VIETQR',
+    label: 'Chuyển khoản VietQR (MB Bank)',
+    desc: 'Khách quét mã QR chuyển khoản, Admin kiểm tra giao dịch và duyệt đơn.',
+  },
+  {
+    value: 'WALLET',
+    label: 'Ví LuxStay',
+    desc: 'Thanh toán tức thì bằng số dư hoàn tiền trong Ví LuxStay (xác thực OTP).',
+  },
+  {
+    value: 'CASH',
+    label: 'Thanh toán tại lễ tân khi nhận phòng',
+    desc: 'Admin xác nhận giữ phòng trước; khách thanh toán trực tiếp tại quầy khi check-in.',
+  },
+] as const;
+
+type PaymentMethodCode = (typeof PAYMENT_METHOD_OPTIONS)[number]['value'];
 
 export const AddRoom: React.FC = () => {
   const navigate = useNavigate();
@@ -21,7 +48,7 @@ export const AddRoom: React.FC = () => {
   const editId = searchParams.get('editId');
 
   const [name, setName] = useState('');
-  const [type, setType] = useState('Phòng Đơn');
+  const [type, setType] = useState('SINGLE');
   const [pricePerNight, setPricePerNight] = useState('');
   const [location, setLocation] = useState('Đà Nẵng');
   const [description, setDescription] = useState('');
@@ -30,6 +57,10 @@ export const AddRoom: React.FC = () => {
   const [quantity, setQuantity] = useState('1');
   const [status, setStatus] = useState('AVAILABLE');
   const [amenities, setAmenities] = useState('Wifi tốc độ cao, Điều hòa, Smart TV, Ăn sáng buffet');
+  const [allowedPaymentMethods, setAllowedPaymentMethods] = useState<PaymentMethodCode[]>([
+    'VIETQR',
+    'WALLET',
+  ]);
 
   // Images
   const [images, setImages] = useState<Array<{ url: string; isPrimary: boolean }>>([]);
@@ -49,7 +80,7 @@ export const AddRoom: React.FC = () => {
       if (res.data?.success) {
         const r = res.data.data.room;
         setName(r.name);
-        setType(r.type);
+        setType(r.type || 'SINGLE');
         setPricePerNight(r.pricePerNight.toString());
         setLocation(r.location);
         setDescription(r.description || '');
@@ -57,7 +88,25 @@ export const AddRoom: React.FC = () => {
         setCapacityChildren(r.capacityChildren?.toString() || '0');
         setQuantity(r.quantity?.toString() || '1');
         setStatus(r.status || 'AVAILABLE');
-        setAmenities(r.amenities || '');
+        if (Array.isArray(r.amenities)) {
+          setAmenities(
+            r.amenities
+              .map((a: any) => (typeof a === 'string' ? a : a?.label || ''))
+              .filter(Boolean)
+              .join(', ')
+          );
+        } else {
+          setAmenities(r.amenities || '');
+        }
+        if (Array.isArray(r.allowedPaymentMethods) && r.allowedPaymentMethods.length > 0) {
+          setAllowedPaymentMethods(
+            r.allowedPaymentMethods.filter((m: string) =>
+              ['VIETQR', 'WALLET', 'CASH'].includes(m)
+            ) as PaymentMethodCode[]
+          );
+        } else {
+          setAllowedPaymentMethods(['VIETQR', 'WALLET']);
+        }
         if (r.images && r.images.length > 0) {
           setImages(r.images);
         }
@@ -67,6 +116,20 @@ export const AddRoom: React.FC = () => {
     }
   };
 
+  const handleTogglePaymentMethod = (code: PaymentMethodCode) => {
+    setErrorMsg('');
+    setAllowedPaymentMethods((prev) => {
+      if (prev.includes(code)) {
+        if (prev.length <= 1) {
+          setErrorMsg('Mỗi phòng phải cho phép ít nhất 1 phương thức thanh toán.');
+          return prev;
+        }
+        return prev.filter((item) => item !== code);
+      }
+      return [...prev, code];
+    });
+  };
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -74,26 +137,36 @@ export const AddRoom: React.FC = () => {
     setIsUploading(true);
     setErrorMsg('');
     try {
+      const formData = new FormData();
       for (let i = 0; i < files.length; i++) {
-        const formData = new FormData();
-        formData.append('image', files[i]);
+        formData.append('images', files[i]);
+      }
 
-        const res = await apiClient.post('/upload', formData, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        });
+      const res = await apiClient.post('/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
 
-        if (res.data?.success && res.data?.data?.url) {
-          setImages((prev) => [
-            ...prev,
-            { url: res.data.data.url, isPrimary: prev.length === 0 },
-          ]);
-        }
+      const uploadedUrls: string[] = Array.isArray(res.data?.data?.imageUrls)
+        ? res.data.data.imageUrls
+        : res.data?.data?.url
+        ? [res.data.data.url]
+        : [];
+
+      if (res.data?.success && uploadedUrls.length > 0) {
+        setImages((prev) => [
+          ...prev,
+          ...uploadedUrls.map((url, idx) => ({
+            url,
+            isPrimary: prev.length === 0 && idx === 0,
+          })),
+        ]);
       }
     } catch (err) {
       console.error('Upload image error:', err);
       setErrorMsg('Tải ảnh lên thất bại.');
     } finally {
       setIsUploading(false);
+      e.target.value = '';
     }
   };
 
@@ -104,34 +177,61 @@ export const AddRoom: React.FC = () => {
   };
 
   const handleRemoveImage = (index: number) => {
-    setImages((prev) => prev.filter((_, idx) => idx !== index));
+    setImages((prev) => {
+      const remaining = prev.filter((_, idx) => idx !== index);
+      if (remaining.length > 0 && !remaining.some((img) => img.isPrimary)) {
+        return remaining.map((img, idx) => ({ ...img, isPrimary: idx === 0 }));
+      }
+      return remaining;
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !pricePerNight || !location) {
+    if (!name.trim() || !pricePerNight || !location.trim()) {
       setErrorMsg('Vui lòng điền đầy đủ các thông tin bắt buộc.');
+      return;
+    }
+
+    if (description.trim().length < 20) {
+      setErrorMsg('Mô tả chi tiết phòng cần ít nhất 20 ký tự.');
+      return;
+    }
+
+    if (allowedPaymentMethods.length === 0) {
+      setErrorMsg('Phải chọn ít nhất 1 phương thức thanh toán cho phép.');
       return;
     }
 
     setIsSubmitting(true);
     setErrorMsg('');
     try {
-      const payload = {
-        name,
+      const amenitiesList = amenities
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+        .map((label) => ({ icon: 'check', label }));
+
+      const orderedImages = [...images].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
+      const imageUrls =
+        orderedImages.length > 0 ? orderedImages.map((img) => img.url) : ['/images/room1.jpg'];
+
+      const payload: Record<string, unknown> = {
+        name: name.trim(),
         type,
         pricePerNight: Number(pricePerNight),
-        location,
-        description,
+        location: location.trim(),
+        description: description.trim(),
         capacityAdults: Number(capacityAdults),
         capacityChildren: Number(capacityChildren),
         quantity: Number(quantity),
-        status,
-        amenities,
-        images: images.length > 0 ? images : [{ url: '/images/room1.jpg', isPrimary: true }],
+        amenities: amenitiesList,
+        imageUrls,
+        allowedPaymentMethods,
       };
 
       if (editId) {
+        payload.status = status;
         await apiClient.put(`/rooms/${editId}`, payload);
       } else {
         await apiClient.post('/rooms', payload);
@@ -178,8 +278,8 @@ export const AddRoom: React.FC = () => {
                 className="input-field"
               >
                 {ROOM_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
+                  <option key={t.value} value={t.value}>
+                    {t.label}
                   </option>
                 ))}
               </select>
@@ -252,15 +352,59 @@ export const AddRoom: React.FC = () => {
           </div>
 
           <div className="input-group" style={{ marginTop: '16px' }}>
-            <label className="input-label">Mô tả chi tiết phòng</label>
+            <label className="input-label">Mô tả chi tiết phòng *</label>
             <textarea
               rows={4}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="input-field"
-              placeholder="Mô tả về tầm nhìn, nội thất, dịch vụ đi kèm..."
+              placeholder="Mô tả về tầm nhìn, nội thất, dịch vụ đi kèm (tối thiểu 20 ký tự)..."
               style={{ resize: 'vertical' }}
             />
+          </div>
+        </Card>
+
+        {/* Payment Methods Config Card */}
+        <Card padding="lg" style={{ marginBottom: '24px' }}>
+          <h3 className="card-section-title">Phương thức thanh toán cho phép *</h3>
+          <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginBottom: '14px' }}>
+            Chỉ những phương thức được chọn bên dưới mới hiển thị cho khách hàng khi đặt phòng này (phải chọn ít nhất 1).
+          </p>
+
+          <div style={{ display: 'grid', gap: '12px' }}>
+            {PAYMENT_METHOD_OPTIONS.map((opt) => {
+              const checked = allowedPaymentMethods.includes(opt.value);
+              return (
+                <label
+                  key={opt.value}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '12px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    border: checked ? '1.5px solid var(--accent)' : '1px solid var(--border)',
+                    backgroundColor: checked ? '#FFFBEB' : '#FFFFFF',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => handleTogglePaymentMethod(opt.value)}
+                    style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: 'var(--accent)' }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '0.94rem', color: 'var(--primary)' }}>
+                      {opt.label}
+                    </div>
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                      {opt.desc}
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
           </div>
         </Card>
 
@@ -284,11 +428,17 @@ export const AddRoom: React.FC = () => {
             </label>
           </div>
 
+          {images.length > 1 && (
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', marginTop: '12px', marginBottom: 0 }}>
+              Bấm &quot;Chọn chính&quot; ở ảnh muốn dùng làm ảnh đại diện của phòng.
+            </p>
+          )}
+
           {images.length > 0 && (
             <div className="uploaded-images-grid">
               {images.map((img, idx) => (
                 <div key={idx} className={`uploaded-img-box ${img.isPrimary ? 'primary-img' : ''}`}>
-                  <img src={img.url} alt={`Preview ${idx}`} />
+                  <img src={normalizeImageUrl(img.url)} alt={`Preview ${idx}`} />
                   <div className="img-actions-bar">
                     <button
                       type="button"

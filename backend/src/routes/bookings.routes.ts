@@ -6,6 +6,7 @@ import {
   getBookingById,
   getAllBookings,
   updateBookingStatus,
+  markBookingAsPaid,
   cancelBooking,
 } from '../controllers/bookings.controller';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware';
@@ -48,5 +49,7 @@ router.put(
   validate(z.object({ body: updateBookingStatusSchema })),
   updateBookingStatus
 );
+
+router.put('/:id/mark-paid', requireAdmin, markBookingAsPaid);
 
 export default router;

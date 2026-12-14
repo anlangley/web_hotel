@@ -1,4 +1,6 @@
+import { randomUUID } from 'crypto';
 import prisma from '../lib/prisma';
+import { pushNotificationToUser } from './notification-stream';
 
 export enum NotificationType {
   BOOKING = 'BOOKING',
@@ -9,7 +11,7 @@ export enum NotificationType {
 }
 
 /**
- * Helper để tạo thông báo cho user
+ * Helper để tạo thông báo cho 1 user và đẩy realtime qua SSE
  */
 export async function createNotification(
   userId: string,
@@ -26,16 +28,55 @@ export async function createNotification(
         type,
       },
     });
+    pushNotificationToUser(userId, notification);
     return notification;
   } catch (error) {
     console.error('Error creating notification:', error);
-    // Không ném lỗi để tránh làm gián đoạn luồng chính (vd: đặt phòng)
     return null;
   }
 }
 
 /**
- * Gửi thông báo tới toàn bộ tài khoản Admin
+ * Tạo và đẩy thông báo realtime hàng loạt cho danh sách userId cụ thể
+ */
+export async function createNotificationsForUsers(
+  userIds: string[],
+  title: string,
+  message: string,
+  type: keyof typeof NotificationType = 'SYSTEM'
+): Promise<number> {
+  try {
+    const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return 0;
+
+    const now = new Date();
+    const rows = uniqueIds.map((userId) => ({
+      id: randomUUID(),
+      userId,
+      title,
+      message,
+      type,
+      isRead: false,
+      createdAt: now,
+    }));
+
+    await prisma.notification.createMany({
+      data: rows,
+    });
+
+    for (const row of rows) {
+      pushNotificationToUser(row.userId, row);
+    }
+
+    return rows.length;
+  } catch (error) {
+    console.error('Error creating batch notifications:', error);
+    return 0;
+  }
+}
+
+/**
+ * Gửi thông báo realtime tới toàn bộ tài khoản Admin
  */
 export async function notifyAdmins(
   title: string,
@@ -49,14 +90,12 @@ export async function notifyAdmins(
     });
     if (admins.length === 0) return;
 
-    await prisma.notification.createMany({
-      data: admins.map((admin) => ({
-        userId: admin.id,
-        title,
-        message,
-        type,
-      })),
-    });
+    await createNotificationsForUsers(
+      admins.map((a) => a.id),
+      title,
+      message,
+      type
+    );
   } catch (error) {
     console.error('Error notifying admins:', error);
   }

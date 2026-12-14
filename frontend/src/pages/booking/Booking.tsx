@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { FaCalendarAlt, FaUsers, FaTicketAlt, FaShieldAlt, FaMapMarkerAlt, FaCheck } from 'react-icons/fa';
 import { apiClient } from '../../services/api';
 import { useAuth } from '../../hooks/useAuth';
@@ -8,6 +8,13 @@ import { Input } from '../../components/ui/Input';
 import { Button } from '../../components/ui/Button';
 import { PriceBreakdown } from '../../components/booking/PriceBreakdown';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { normalizeImageUrl } from '../../utils/image';
+import {
+  WEEKEND_DISCOUNT_RATE,
+  calculateNightsSafe,
+  formatLocalDate,
+  isWeekendRange,
+} from '../../utils/pricing';
 import './Booking.css';
 
 export const Booking: React.FC = () => {
@@ -32,22 +39,25 @@ export const Booking: React.FC = () => {
   const dayAfter = new Date(today);
   dayAfter.setDate(dayAfter.getDate() + 2);
 
-  const formatDate = (d: Date) => d.toISOString().split('T')[0];
-
-  const [startDate, setStartDate] = useState(checkInParam || formatDate(tomorrow));
-  const [endDate, setEndDate] = useState(checkOutParam || formatDate(dayAfter));
+  const [startDate, setStartDate] = useState(checkInParam || formatLocalDate(tomorrow));
+  const [endDate, setEndDate] = useState(checkOutParam || formatLocalDate(dayAfter));
   const [guests, setGuests] = useState(Number(guestsParam) || 2);
   const [roomsCount, setRoomsCount] = useState(1);
   const [specialRequest, setSpecialRequest] = useState('');
 
-  // Contact Info
-  const [guestName, setGuestName] = useState(user?.name || '');
-  const [guestEmail, setGuestEmail] = useState(user?.email || '');
-  const [guestPhone, setGuestPhone] = useState(user?.phone || '');
-
   // Voucher
   const [voucherCodeInput, setVoucherCodeInput] = useState('');
   const [appliedVoucher, setAppliedVoucher] = useState<{ code: string; discount: number } | null>(null);
+  const [myVouchers, setMyVouchers] = useState<
+    Array<{
+      id: string;
+      code: string;
+      description?: string | null;
+      discount: number;
+      scope: string;
+      endDate: string;
+    }>
+  >([]);
   const [voucherError, setVoucherError] = useState('');
   const [isCheckingVoucher, setIsCheckingVoucher] = useState(false);
 
@@ -57,7 +67,19 @@ export const Booking: React.FC = () => {
       return;
     }
     fetchRoom();
+    fetchMyVouchers();
   }, [roomId]);
+
+  const fetchMyVouchers = async () => {
+    try {
+      const res = await apiClient.get('/vouchers/my-vouchers');
+      if (res.data?.success) {
+        setMyVouchers(res.data.data?.vouchers || []);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const fetchRoom = async () => {
     try {
@@ -74,46 +96,26 @@ export const Booking: React.FC = () => {
     }
   };
 
-  const calculateNights = () => {
-    const start = new Date(startDate);
-    const end = new Date(endDate);
-    const diff = (end.getTime() - start.getTime()) / (1000 * 3600 * 24);
-    return Math.max(1, Math.round(diff));
-  };
-
-  const isWeekendRange = (startStr: string, endStr: string) => {
-    const start = new Date(startStr);
-    const end = new Date(endStr);
-    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return false;
-    start.setHours(0, 0, 0, 0);
-    end.setHours(0, 0, 0, 0);
-    const cur = new Date(start);
-    while (cur < end) {
-      const day = cur.getDay();
-      if (day === 0 || day === 6) return true;
-      cur.setDate(cur.getDate() + 1);
-    }
-    return false;
-  };
-
-  const nights = calculateNights();
+  const nights = calculateNightsSafe(startDate, endDate);
   const pricePerNight = Number(room?.pricePerNight) || 0;
   const subtotal = pricePerNight * nights * roomsCount;
   const isWeekendStay = isWeekendRange(startDate, endDate);
   const effectiveDiscountRate = appliedVoucher
     ? appliedVoucher.discount
     : isWeekendStay
-    ? 0.3
+    ? WEEKEND_DISCOUNT_RATE
     : 0;
   const discountAmount = subtotal * effectiveDiscountRate;
 
-  const handleApplyVoucher = async () => {
-    if (!voucherCodeInput.trim()) return;
+  const handleApplyVoucher = async (overrideCode?: string) => {
+    const codeToApply = (overrideCode ?? voucherCodeInput).trim().toUpperCase();
+    if (!codeToApply) return;
+    if (overrideCode) setVoucherCodeInput(codeToApply);
     setIsCheckingVoucher(true);
     setVoucherError('');
     try {
       const res = await apiClient.post('/vouchers/apply', {
-        code: voucherCodeInput.trim().toUpperCase(),
+        code: codeToApply,
         checkInDate: startDate,
         checkOutDate: endDate,
       });
@@ -134,8 +136,9 @@ export const Booking: React.FC = () => {
 
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!guestName || !guestEmail || !guestPhone) {
-      setErrorMsg('Vui lòng điền đầy đủ họ tên, email và số điện thoại liên hệ.');
+    if (isSubmitting) return;
+    if (!startDate || !endDate || new Date(`${endDate}T00:00:00Z`) <= new Date(`${startDate}T00:00:00Z`)) {
+      setErrorMsg('Ngày trả phòng phải sau ngày nhận phòng.');
       return;
     }
 
@@ -180,12 +183,13 @@ export const Booking: React.FC = () => {
     );
   }
 
-  const thumbnail =
+  const rawThumbnail =
     room?.images && room?.images.length > 0
       ? typeof room.images[0] === 'string'
         ? room.images[0]
         : room.images[0].url
-      : '/images/room1.jpg';
+      : '';
+  const thumbnail = normalizeImageUrl(rawThumbnail) || '/images/room1.jpg';
 
   return (
     <div className="container booking-page">
@@ -237,7 +241,7 @@ export const Booking: React.FC = () => {
                 label="Ngày nhận phòng"
                 type="date"
                 value={startDate}
-                min={formatDate(today)}
+                min={formatLocalDate(today)}
                 onChange={(e) => setStartDate(e.target.value)}
               />
 
@@ -281,39 +285,43 @@ export const Booking: React.FC = () => {
             </div>
           </Card>
 
-          {/* Guest Contact Information */}
+          {/* Guest Contact Information (fixed from account profile) */}
           <Card padding="lg" className="booking-section-card">
-            <h3 className="card-section-title">
-              <FaUsers className="title-icon" /> Thông Tin Người Đặt Phòng
-            </h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+              <h3 className="card-section-title" style={{ marginBottom: 0 }}>
+                <FaUsers className="title-icon" /> Thông Tin Người Đặt Phòng
+              </h3>
+              <Link to="/profile/edit" style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--accent-dark)' }}>
+                Cập nhật hồ sơ
+              </Link>
+            </div>
 
             <div className="booking-inputs-flex">
-              <Input
-                label="Họ và tên khách chính"
-                type="text"
-                placeholder="Nguyễn Văn A"
-                value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
-                required
-              />
-
-              <Input
-                label="Địa chỉ Email (Nhận mã xác nhận đặt phòng)"
-                type="email"
-                placeholder="example@gmail.com"
-                value={guestEmail}
-                onChange={(e) => setGuestEmail(e.target.value)}
-                required
-              />
-
-              <Input
-                label="Số điện thoại di động"
-                type="tel"
-                placeholder="0912 345 678"
-                value={guestPhone}
-                onChange={(e) => setGuestPhone(e.target.value)}
-                required
-              />
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--surface-warm)',
+                  border: '1px solid var(--border)',
+                  fontSize: '0.9rem',
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>Khách hàng</div>
+                  <strong>{user?.name || 'Chưa cập nhật'}</strong>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>Email nhận xác nhận</div>
+                  <strong>{user?.email || 'Chưa cập nhật'}</strong>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>Số điện thoại</div>
+                  <strong>{user?.phone || 'Chưa cập nhật'}</strong>
+                </div>
+              </div>
 
               <div className="input-group">
                 <label className="input-label">Yêu cầu đặc biệt (Không bắt buộc)</label>
@@ -346,12 +354,49 @@ export const Booking: React.FC = () => {
                 type="button"
                 variant="outline"
                 size="md"
-                onClick={handleApplyVoucher}
+                onClick={() => void handleApplyVoucher()}
                 isLoading={isCheckingVoucher}
               >
                 Áp Dụng
               </Button>
             </div>
+
+            {myVouchers.length > 0 && (
+              <div style={{ marginTop: '12px' }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+                  Voucher khả dụng của bạn (bấm để chọn nhanh):
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {myVouchers.map((v) => {
+                    const isSelected = appliedVoucher?.code === v.code;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => void handleApplyVoucher(v.code)}
+                        style={{
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          border: isSelected ? '1.5px solid var(--accent-dark)' : '1px solid var(--border)',
+                          background: isSelected ? 'rgba(212, 175, 55, 0.14)' : 'var(--surface-warm)',
+                          fontSize: '0.8rem',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <strong style={{ color: 'var(--primary)' }}>{v.code}</strong>{' '}
+                        <span style={{ color: 'var(--accent-dark)', fontWeight: 700 }}>
+                          -{Math.round(Number(v.discount) * 100)}%
+                        </span>{' '}
+                        <span style={{ color: 'var(--text-secondary)', fontSize: '0.72rem' }}>
+                          ({v.scope === 'TARGETED' ? 'Dành riêng cho bạn' : 'Công khai'})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {voucherError && (
               <p style={{ color: 'var(--danger)', fontSize: '0.85rem', marginTop: '6px' }}>

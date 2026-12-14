@@ -30,7 +30,7 @@ const router = Router();
 router.post('/register',         validate(z.object({ body: registerSchema })),         register);
 router.post('/login',            validate(z.object({ body: loginSchema })),             login);
 router.get('/verify-email',      validate(z.object({ query: verifyEmailSchema })), verifyEmail);
-router.post('/resend-verification', resendVerification);
+router.post('/resend-verification', validate(z.object({ body: forgotPasswordSchema })), resendVerification);
 router.post('/forgot-password',  validate(z.object({ body: forgotPasswordSchema })),   forgotPassword);
 router.post('/reset-password',   validate(z.object({ body: resetPasswordSchema })),    resetPassword);
 
