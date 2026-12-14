@@ -113,3 +113,9 @@ Thumbs.db:encryptable
 *.swp
 *.swo
 *~
+
+# ==========================================
+# Reports & Screenshots (Local Docs)
+# ==========================================
+doc/
+ảnh giao diện báo cáo/

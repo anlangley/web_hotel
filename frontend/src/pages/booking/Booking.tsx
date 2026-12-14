@@ -26,6 +26,9 @@ export const Booking: React.FC = () => {
   const checkInParam = searchParams.get('checkIn');
   const checkOutParam = searchParams.get('checkOut');
   const guestsParam = searchParams.get('guests');
+  const roomsCountParam = searchParams.get('roomsCount');
+  const voucherCodeParam = searchParams.get('voucherCode');
+  const specialRequestParam = searchParams.get('specialRequest');
 
   const [room, setRoom] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -39,14 +42,18 @@ export const Booking: React.FC = () => {
   const dayAfter = new Date(today);
   dayAfter.setDate(dayAfter.getDate() + 2);
 
+  const initialRoomsCount = Math.min(5, Math.max(1, Number(roomsCountParam) || 1));
+
   const [startDate, setStartDate] = useState(checkInParam || formatLocalDate(tomorrow));
   const [endDate, setEndDate] = useState(checkOutParam || formatLocalDate(dayAfter));
   const [guests, setGuests] = useState(Number(guestsParam) || 2);
-  const [roomsCount, setRoomsCount] = useState(1);
-  const [specialRequest, setSpecialRequest] = useState('');
+  const [roomsCount, setRoomsCount] = useState(initialRoomsCount);
+  const [specialRequest, setSpecialRequest] = useState(specialRequestParam || '');
 
   // Voucher
-  const [voucherCodeInput, setVoucherCodeInput] = useState('');
+  const [voucherCodeInput, setVoucherCodeInput] = useState(
+    voucherCodeParam ? voucherCodeParam.trim().toUpperCase() : ''
+  );
   const [appliedVoucher, setAppliedVoucher] = useState<{ code: string; discount: number } | null>(null);
   const [myVouchers, setMyVouchers] = useState<
     Array<{
@@ -68,6 +75,9 @@ export const Booking: React.FC = () => {
     }
     fetchRoom();
     fetchMyVouchers();
+    if (voucherCodeParam && user) {
+      void handleApplyVoucher(voucherCodeParam.trim().toUpperCase());
+    }
   }, [roomId]);
 
   const fetchMyVouchers = async () => {
