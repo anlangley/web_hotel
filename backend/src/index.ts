@@ -22,6 +22,7 @@ import notificationRoutes from './routes/notifications.routes';
 import vouchersRoutes from './routes/vouchers.routes';
 import walletRoutes from './routes/wallet.routes';
 import refundsRoutes from './routes/refunds.routes';
+import aiRoutes from './routes/ai.routes';
 import { initJobs } from './jobs/booking.jobs';
 
 // ══════════════════════════════════════════════
@@ -72,6 +73,13 @@ app.use('/api/auth/resend-verification', authLimiter);
 app.use('/api/payments/wallet/request-otp', authLimiter);
 app.use('/api/payments/wallet/pay', authLimiter);
 
+// Giới hạn cho AI chat endpoint
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: env.NODE_ENV === 'development' ? 300 : 30,
+  message: { success: false, message: 'Bạn đã gửi quá nhiều tin nhắn AI, vui lòng đợi ít phút.' },
+});
+
 // ─── Body Parsers ─────────────────────────────
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
@@ -115,6 +123,7 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/vouchers', vouchersRoutes);
 app.use('/api/wallet', walletRoutes);
 app.use('/api/refunds', refundsRoutes);
+app.use('/api/ai', aiLimiter, aiRoutes);
 
 // ── 404 Handler ───────────────────────────────
 app.use((_req, res) => {

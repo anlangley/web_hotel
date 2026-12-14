@@ -57,4 +57,9 @@ export const env = {
 
   // Booking & Refund Timeouts
   ADMIN_CONFIRM_TIMEOUT_MINUTES: parseInt(optional('ADMIN_CONFIRM_TIMEOUT_MINUTES', '30'), 10),
+
+  // Gemini / Vertex AI
+  GEMINI_API_KEY: optional('GEMINI_API_KEY', ''),
+  GEMINI_MODEL: optional('GEMINI_MODEL', 'gemini-2.5-flash'),
+  GEMINI_USE_VERTEXAI: optional('GEMINI_USE_VERTEXAI', 'false') === 'true',
 } as const;

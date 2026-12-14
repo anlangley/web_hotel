@@ -2,6 +2,7 @@ import React from 'react';
 import { Outlet } from 'react-router-dom';
 import { Header } from './Header';
 import { Footer } from './Footer';
+import { AiChatWidget } from '../chat/AiChatWidget';
 
 export const MainLayout: React.FC = () => {
   return (
@@ -11,6 +12,7 @@ export const MainLayout: React.FC = () => {
         <Outlet />
       </main>
       <Footer />
+      <AiChatWidget />
     </div>
   );
 };

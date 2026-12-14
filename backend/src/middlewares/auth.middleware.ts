@@ -119,6 +119,58 @@ export function requireAdmin(
 }
 
 /**
+ * Xác thực tùy chọn: nếu có Bearer token hợp lệ và user đã verify email thì gán req.user,
+ * nếu không có hoặc token không hợp lệ thì bỏ qua nhẹ nhàng và cho phép request tiếp tục.
+ */
+export async function optionalAuthenticate(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      next();
+      return;
+    }
+
+    const token = authHeader.split(' ')[1];
+    if (!token) {
+      next();
+      return;
+    }
+
+    let decoded: JwtPayload;
+    try {
+      decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+    } catch {
+      next();
+      return;
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.userId },
+      select: { id: true, email: true, role: true, isEmailVerified: true, tokenVersion: true },
+    });
+
+    if (!user || (decoded.tokenVersion ?? 0) !== user.tokenVersion || !user.isEmailVerified) {
+      next();
+      return;
+    }
+
+    req.user = {
+      userId: user.id,
+      email: user.email,
+      role: user.role as 'USER' | 'ADMIN',
+    };
+
+    next();
+  } catch {
+    next();
+  }
+}
+
+/**
  * Helper tạo JWT token
  */
 export function signToken(payload: JwtPayload): string {
