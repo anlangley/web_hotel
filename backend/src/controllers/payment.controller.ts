@@ -504,14 +504,14 @@ async function settleAutomatedVietQrPayment(params: {
 
     void createNotification(
       booking.userId,
-      'Thanh toán thành công ✅',
-      `Hệ thống đã tự động nhận ${formattedAmount}đ qua ${sourceLabel} cho đơn #${shortCode} (${booking.room.name}). Đặt phòng của bạn đã được xác nhận!`,
+      'Thanh toán thành công',
+      `Đơn #${shortCode} (${booking.room.name}) đã thanh toán ${formattedAmount}đ và được xác nhận.`,
       'BOOKING'
     );
 
     void notifyAdmins(
-      `${sourceLabel} tự động xác nhận thanh toán`,
-      `Đơn #${shortCode} (${formattedAmount}đ) đã được ${sourceLabel} (${sepayGateway}) tự động đối soát thành công.`,
+      'Thanh toán tự động thành công',
+      `Đơn #${shortCode} (${formattedAmount}đ) đã xác nhận tự động qua ${sourceLabel}.`,
       'BOOKING'
     );
 
@@ -791,7 +791,7 @@ export async function createSepayPgCheckout(
       order_invoice_number: paymentCode,
       order_amount: amount,
       currency: 'VND',
-      order_description: `Thanh toan dat phong ${paymentCode}`,
+      order_description: `Thanh toan ${paymentCode}`,
       success_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=success`,
       error_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=error`,
       cancel_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=cancel`,
