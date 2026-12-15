@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { SePayPgClient } from 'sepay-pg-node';
 import prisma from '../lib/prisma';
+import { env } from '../config/env';
 import {
   BOOKING_HOLD_TIME_MS,
   cancelExpiredAwaitingConfirmationBookings,
@@ -28,6 +30,21 @@ function safeHashEqual(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function buildPaymentCode(bookingId: string): string {
+  return `LUX${bookingId.replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+}
+
+function extractSepayApiKey(authHeader?: string): string {
+  if (!authHeader || typeof authHeader !== 'string') return '';
+  const trimmed = authHeader.trim();
+  const match = trimmed.match(/^(?:Apikey|Bearer)\s+(.+)$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 // ══════════════════════════════════════════════
@@ -107,16 +124,20 @@ export async function createVietQRPaymentRequest(
       return;
     }
 
-    // Thông tin tài khoản MB Bank
-    const bankId = 'MB'; // Ngân hàng Quân Đội
-    const accountNo = '0923847453';
-    const template = 'compact2';
+    // Thông tin tài khoản MB Bank từ cấu hình SePay (.env)
+    const bankId = env.SEPAY_BANK_ID;
+    const accountNo = env.SEPAY_ACCOUNT_NO;
+    const accountName = env.SEPAY_ACCOUNT_NAME;
     const amount = Math.round(Number(booking.totalPrice));
-    const description = `LUX${bookingId.slice(-6).toUpperCase()}`;
-    const accountName = 'LuxStay';
 
-    // Tạo URL QR Code từ VietQR API
-    const qrCodeUrl = `https://img.vietqr.io/image/${bankId}-${accountNo}-${template}.png?amount=${amount}&addInfo=${description}&accountName=${accountName}`;
+    const existingPayment = await prisma.payment.findUnique({
+      where: { bookingId },
+      select: { paymentCode: true },
+    });
+    const description = existingPayment?.paymentCode || buildPaymentCode(bookingId);
+
+    // URL QR VietQR thật qua vietqr.app (tự động điền STK MB Bank, số tiền và mã đối soát)
+    const qrCodeUrl = `https://vietqr.app/img?bank=${encodeURIComponent(bankId)}&acc=${encodeURIComponent(accountNo)}&amount=${amount}&des=${encodeURIComponent(description)}&template=compact&showinfo=true&holder=${encodeURIComponent(accountName)}`;
 
     // Cập nhật phương thức thanh toán cho Booking
     await prisma.booking.update({
@@ -127,17 +148,19 @@ export async function createVietQRPaymentRequest(
       },
     });
 
-    // Tạo hoặc cập nhật bản ghi Payment
+    // Tạo hoặc cập nhật bản ghi Payment kèm paymentCode để SePay webhook đối soát
     await prisma.payment.upsert({
       where: { bookingId },
       create: {
         bookingId,
         method: 'VIETQR',
         amount: booking.totalPrice,
+        paymentCode: description,
         status: 'UNPAID',
       },
       update: {
         method: 'VIETQR',
+        paymentCode: description,
         status: 'UNPAID',
       },
     });
@@ -350,7 +373,544 @@ export async function getPaymentStatus(
       return;
     }
 
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.status(200).json({ success: true, data: { booking } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function settleAutomatedVietQrPayment(params: {
+  matchedCode: string;
+  receivedAmount: number;
+  sepayTransId: string;
+  sepayGateway: string;
+  sourceLabel: string;
+}) {
+  const { matchedCode, receivedAmount, sepayTransId, sepayGateway, sourceLabel } = params;
+
+  const txResult = await prisma.$transaction(async (tx) => {
+    // 1. Idempotency check theo sepayTransId
+    const existingByTrans: Array<{ id: string }> = await tx.$queryRaw`
+      SELECT id FROM Payments WITH (UPDLOCK, HOLDLOCK) WHERE sepayTransId = ${sepayTransId}
+    `;
+    if (existingByTrans.length > 0) {
+      return { outcome: 'DUPLICATE' as const };
+    }
+
+    // 2. Khóa và tìm Payment theo paymentCode
+    const matchedPayments: Array<{ id: string; bookingId: string; status: string }> =
+      await tx.$queryRaw`
+        SELECT id, bookingId, status
+        FROM Payments WITH (UPDLOCK, HOLDLOCK)
+        WHERE paymentCode = ${matchedCode}
+      `;
+
+    if (matchedPayments.length === 0) {
+      return { outcome: 'NOT_FOUND' as const };
+    }
+
+    const paymentRecord = matchedPayments[0];
+    const booking = await tx.booking.findUnique({
+      where: { id: paymentRecord.bookingId },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        room: { select: { id: true, name: true, location: true } },
+      },
+    });
+
+    if (!booking) {
+      return { outcome: 'NOT_FOUND' as const };
+    }
+
+    if (booking.paymentStatus === 'PAID' || paymentRecord.status === 'PAID') {
+      return { outcome: 'ALREADY_PAID' as const };
+    }
+
+    const expectedAmount = Math.round(Number(booking.totalPrice));
+
+    if (receivedAmount < expectedAmount) {
+      await tx.payment.update({
+        where: { id: paymentRecord.id },
+        data: { sepayTransId, sepayGateway },
+      });
+      return {
+        outcome: 'UNDERPAID' as const,
+        booking,
+        expectedAmount,
+        receivedAmount,
+      };
+    }
+
+    // Nếu đơn đã bị hủy quá hạn giữ phòng -> không mở lại đơn (tránh overbooking), tạo yêu cầu hoàn tiền về Ví LuxStay
+    if (booking.status === 'CANCELLED') {
+      await tx.payment.update({
+        where: { id: paymentRecord.id },
+        data: { sepayTransId, sepayGateway },
+      });
+
+      await tx.refundRequest.upsert({
+        where: { bookingId: booking.id },
+        create: {
+          bookingId: booking.id,
+          userId: booking.userId,
+          amount: receivedAmount,
+          reason: `Khách thanh toán qua ${sourceLabel} (${matchedCode}) sau khi đơn đã quá hạn giữ phòng và bị hủy`,
+          status: 'PENDING',
+        },
+        update: {},
+      });
+
+      return {
+        outcome: 'EXPIRED_REFUND_CREATED' as const,
+        booking,
+        receivedAmount,
+      };
+    }
+
+    const paidAt = new Date();
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        status: 'CONFIRMED',
+        paymentStatus: 'PAID',
+        paymentMethod: 'VIETQR',
+      },
+    });
+
+    await tx.payment.update({
+      where: { id: paymentRecord.id },
+      data: {
+        method: 'VIETQR',
+        status: 'PAID',
+        submittedAt: paidAt,
+        paidAt,
+        sepayTransId,
+        sepayGateway,
+      },
+    });
+
+    return {
+      outcome: 'CONFIRMED' as const,
+      booking,
+      receivedAmount,
+    };
+  });
+
+  if (txResult.outcome === 'CONFIRMED') {
+    const { booking, receivedAmount: amt } = txResult;
+    const shortCode = booking.id.slice(0, 8).toUpperCase();
+    const formattedAmount = amt.toLocaleString('vi-VN');
+
+    void createNotification(
+      booking.userId,
+      'Thanh toán thành công ✅',
+      `Hệ thống đã tự động nhận ${formattedAmount}đ qua ${sourceLabel} cho đơn #${shortCode} (${booking.room.name}). Đặt phòng của bạn đã được xác nhận!`,
+      'BOOKING'
+    );
+
+    void notifyAdmins(
+      `${sourceLabel} tự động xác nhận thanh toán`,
+      `Đơn #${shortCode} (${formattedAmount}đ) đã được ${sourceLabel} (${sepayGateway}) tự động đối soát thành công.`,
+      'BOOKING'
+    );
+
+    sendBookingConfirmationEmail(booking.user.email, booking.user.name, {
+      id: booking.id,
+      roomName: booking.room.name,
+      checkIn: booking.checkInDate.toLocaleDateString('vi-VN'),
+      checkOut: booking.checkOutDate.toLocaleDateString('vi-VN'),
+      totalPrice: formattedAmount,
+      guests: booking.guestsCount,
+    }).catch(console.error);
+  } else if (txResult.outcome === 'UNDERPAID') {
+    const { booking, expectedAmount, receivedAmount: amt } = txResult;
+    const shortCode = booking.id.slice(0, 8).toUpperCase();
+    const missing = (expectedAmount - amt).toLocaleString('vi-VN');
+
+    void createNotification(
+      booking.userId,
+      'Số tiền chuyển khoản chưa đủ',
+      `Đơn #${shortCode} mới nhận được ${amt.toLocaleString('vi-VN')}đ, còn thiếu ${missing}đ so với ${expectedAmount.toLocaleString('vi-VN')}đ. Vui lòng liên hệ hỗ trợ để đối soát.`,
+      'BOOKING'
+    );
+
+    void notifyAdmins(
+      `Cảnh báo thanh toán thiếu tiền (${sourceLabel})`,
+      `Đơn #${shortCode} nhận ${amt.toLocaleString('vi-VN')}đ / cần ${expectedAmount.toLocaleString('vi-VN')}đ.`,
+      'BOOKING'
+    );
+  } else if (txResult.outcome === 'EXPIRED_REFUND_CREATED') {
+    const { booking, receivedAmount: amt } = txResult;
+    const shortCode = booking.id.slice(0, 8).toUpperCase();
+    const formattedAmount = amt.toLocaleString('vi-VN');
+
+    void createNotification(
+      booking.userId,
+      'Đơn quá hạn đã tự động tạo yêu cầu hoàn tiền',
+      `Khoản thanh toán ${formattedAmount}đ cho đơn #${shortCode} đến sau khi hết hạn giữ phòng 10 phút. Hệ thống đã tự động tạo yêu cầu hoàn tiền về Ví LuxStay để Admin duyệt.`,
+      'BOOKING'
+    );
+
+    void notifyAdmins(
+      `${sourceLabel} nhận tiền đơn đã hủy (Chờ duyệt hoàn tiền)`,
+      `Đơn #${shortCode} nhận ${formattedAmount}đ sau khi đã hủy. Hệ thống đã tự tạo yêu cầu hoàn tiền về Ví.`,
+      'BOOKING'
+    );
+  }
+
+  return txResult.outcome;
+}
+
+/**
+ * POST /api/payments/sepay/webhook
+ * Nhận webhook biến động số dư từ SePay (MB Bank) để tự động xác nhận đơn VietQR
+ */
+export async function handleSepayWebhook(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!env.SEPAY_WEBHOOK_API_KEY) {
+      res.status(503).json({
+        success: false,
+        message: 'SePay webhook chưa được cấu hình trên máy chủ',
+      });
+      return;
+    }
+
+    const incomingKey = extractSepayApiKey(req.headers.authorization);
+    if (
+      !incomingKey ||
+      !safeHashEqual(sha256Hex(incomingKey), sha256Hex(env.SEPAY_WEBHOOK_API_KEY))
+    ) {
+      console.warn('[SePay Webhook] 401 Unauthorized (invalid or missing Authorization API key)');
+      res.status(401).json({
+        success: false,
+        message: 'Unauthorized SePay webhook',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      id?: number | string;
+      gateway?: string;
+      transactionDate?: string;
+      accountNumber?: string;
+      code?: string | null;
+      content?: string | null;
+      transferType?: string;
+      transferAmount?: number | string;
+      referenceCode?: string | null;
+    };
+
+    const transferType = String(body.transferType || '').trim().toLowerCase();
+    const transferAmount = Number(body.transferAmount);
+
+    console.log('[SePay Webhook] Incoming:', {
+      id: body.id,
+      gateway: body.gateway,
+      transferType,
+      transferAmount,
+      code: body.code,
+      content: body.content,
+    });
+
+    if (transferType !== 'in' || !Number.isFinite(transferAmount) || transferAmount <= 0) {
+      console.log('[SePay Webhook] Ignored: NOT_INCOMING_TRANSFER');
+      res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: 'NOT_INCOMING_TRANSFER',
+      });
+      return;
+    }
+
+    const searchSources = [body.code, body.content]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join(' ');
+    const codeMatch = searchSources.match(/LUX[A-Z0-9]{6,16}/i);
+    if (!codeMatch) {
+      console.log('[SePay Webhook] Ignored: NO_PAYMENT_CODE in', searchSources);
+      res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: 'NO_PAYMENT_CODE',
+      });
+      return;
+    }
+
+    const matchedCode = codeMatch[0].toUpperCase();
+    const sepayTransId = String(body.id ?? body.referenceCode ?? '').trim() || `sepay_${Date.now()}`;
+    const sepayGateway =
+      typeof body.gateway === 'string' && body.gateway.trim()
+        ? body.gateway.trim().slice(0, 50)
+        : env.SEPAY_BANK_ID;
+
+    const outcome = await settleAutomatedVietQrPayment({
+      matchedCode,
+      receivedAmount: Math.round(transferAmount),
+      sepayTransId,
+      sepayGateway,
+      sourceLabel: 'SePay',
+    });
+
+    console.log('[SePay Webhook] Settled:', { matchedCode, outcome });
+
+    res.status(200).json({
+      success: true,
+      outcome,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/payments/sepay/checkout
+ * Khởi tạo form fields đã ký từ SePay Payment Gateway (sepay-pg-node)
+ */
+export async function createSepayPgCheckout(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!env.SEPAY_PG_MERCHANT_ID || !env.SEPAY_PG_SECRET_KEY) {
+      res.status(503).json({
+        success: false,
+        message: 'Cổng thanh toán SePay Gateway chưa được cấu hình SEPAY_PG_MERCHANT_ID / SEPAY_PG_SECRET_KEY trong backend/.env',
+      });
+      return;
+    }
+
+    const { bookingId } = req.body as { bookingId: string };
+    const userId = req.user!.userId;
+
+    if (!bookingId) {
+      res.status(400).json({ success: false, message: 'bookingId là bắt buộc' });
+      return;
+    }
+
+    const booking = await prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: { room: { select: { name: true, allowedPaymentMethods: true } } },
+    });
+
+    if (!booking) {
+      res.status(404).json({ success: false, message: 'Không tìm thấy booking' });
+      return;
+    }
+
+    if (booking.userId !== userId) {
+      res.status(403).json({ success: false, message: 'Bạn không có quyền thanh toán booking này' });
+      return;
+    }
+
+    if (!isPaymentMethodAllowedForRoom(booking.room.allowedPaymentMethods, 'VIETQR')) {
+      res.status(400).json({
+        success: false,
+        message: 'Phòng này không hỗ trợ thanh toán trực tuyến qua SePay Gateway',
+        code: 'PAYMENT_METHOD_NOT_ALLOWED',
+        data: {
+          allowedPaymentMethods: parseAllowedPaymentMethods(booking.room.allowedPaymentMethods),
+        },
+      });
+      return;
+    }
+
+    if (booking.paymentStatus === 'PAID') {
+      res.status(400).json({ success: false, message: 'Booking này đã được thanh toán' });
+      return;
+    }
+
+    if (
+      booking.status === 'AWAITING_PAYMENT' &&
+      Date.now() - booking.createdAt.getTime() >= BOOKING_HOLD_TIME_MS
+    ) {
+      await cancelExpiredUnpaidBookings({ bookingId });
+      res.status(400).json({
+        success: false,
+        message: 'Đơn đặt phòng đã quá hạn thanh toán 10 phút và đã bị hủy',
+        code: 'BOOKING_EXPIRED',
+      });
+      return;
+    }
+
+    if (booking.status !== 'AWAITING_PAYMENT') {
+      res.status(400).json({
+        success: false,
+        message: 'Không thể thanh toán cho đơn đặt phòng ở trạng thái hiện tại',
+        code: 'INVALID_BOOKING_STATUS',
+      });
+      return;
+    }
+
+    const existingPayment = await prisma.payment.findUnique({
+      where: { bookingId },
+      select: { paymentCode: true },
+    });
+    const paymentCode = existingPayment?.paymentCode || buildPaymentCode(bookingId);
+    const amount = Math.round(Number(booking.totalPrice));
+
+    await prisma.$transaction([
+      prisma.booking.update({
+        where: { id: bookingId },
+        data: {
+          paymentMethod: 'VIETQR',
+          paymentStatus: 'UNPAID',
+        },
+      }),
+      prisma.payment.upsert({
+        where: { bookingId },
+        create: {
+          bookingId,
+          method: 'VIETQR',
+          amount: booking.totalPrice,
+          paymentCode,
+          status: 'UNPAID',
+        },
+        update: {
+          method: 'VIETQR',
+          paymentCode,
+          status: 'UNPAID',
+        },
+      }),
+    ]);
+
+    const client = new SePayPgClient({
+      env: env.SEPAY_PG_ENV,
+      merchant_id: env.SEPAY_PG_MERCHANT_ID,
+      secret_key: env.SEPAY_PG_SECRET_KEY,
+    });
+
+    const checkoutUrl = client.checkout.initCheckoutUrl();
+    const fields = client.checkout.initOneTimePaymentFields({
+      payment_method: 'BANK_TRANSFER',
+      order_invoice_number: paymentCode,
+      order_amount: amount,
+      currency: 'VND',
+      order_description: `Thanh toan dat phong ${paymentCode}`,
+      success_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=success`,
+      error_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=error`,
+      cancel_url: `${env.FRONTEND_URL}/booking/payment?bookingId=${bookingId}&sepayStatus=cancel`,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Khởi tạo phiên thanh toán SePay Gateway thành công',
+      data: {
+        checkoutUrl,
+        fields,
+        paymentCode,
+        bookingId,
+        amount,
+        env: env.SEPAY_PG_ENV,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * POST /api/payments/sepay/ipn
+ * Nhận IPN callback từ SePay Payment Gateway (X-Secret-Key)
+ */
+export async function handleSepayPgIpn(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const expectedSecret = env.SEPAY_PG_IPN_SECRET_KEY || env.SEPAY_PG_SECRET_KEY;
+    if (!expectedSecret) {
+      res.status(503).json({
+        success: false,
+        message: 'SePay Gateway IPN chưa được cấu hình trên máy chủ',
+      });
+      return;
+    }
+
+    const incomingSecret = String(req.headers['x-secret-key'] || '').trim();
+    if (
+      !incomingSecret ||
+      !safeHashEqual(sha256Hex(incomingSecret), sha256Hex(expectedSecret))
+    ) {
+      console.warn('[SePay IPN] 401 Unauthorized (invalid or missing X-Secret-Key)');
+      res.status(401).json({
+        success: false,
+        message: 'Unauthorized SePay IPN',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      notification_type?: string;
+      order?: {
+        id?: string;
+        order_id?: string;
+        order_status?: string;
+        order_amount?: number | string;
+        order_invoice_number?: string;
+      };
+      transaction?: {
+        id?: string;
+        transaction_id?: string;
+      };
+    };
+
+    console.log('[SePay IPN] Incoming:', {
+      notification_type: body.notification_type,
+      order_invoice_number: body.order?.order_invoice_number,
+      order_amount: body.order?.order_amount,
+      order_status: body.order?.order_status,
+    });
+
+    if (body.notification_type !== 'ORDER_PAID') {
+      res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: 'IGNORED_EVENT',
+      });
+      return;
+    }
+
+    const matchedCode = String(body.order?.order_invoice_number || '').trim().toUpperCase();
+    const receivedAmount = Math.round(Number(body.order?.order_amount || 0));
+    const sepayTransId =
+      String(
+        body.transaction?.transaction_id ||
+          body.transaction?.id ||
+          body.order?.order_id ||
+          body.order?.id ||
+          ''
+      ).trim() || `sepay_ipn_${Date.now()}`;
+
+    if (!matchedCode || !Number.isFinite(receivedAmount) || receivedAmount <= 0) {
+      res.status(200).json({
+        success: true,
+        ignored: true,
+        reason: 'INVALID_ORDER_DATA',
+      });
+      return;
+    }
+
+    const outcome = await settleAutomatedVietQrPayment({
+      matchedCode,
+      receivedAmount,
+      sepayTransId,
+      sepayGateway: 'SePayPG',
+      sourceLabel: 'SePay Gateway',
+    });
+
+    console.log('[SePay IPN] Settled:', { matchedCode, outcome });
+
+    res.status(200).json({
+      success: true,
+      outcome,
+    });
   } catch (error) {
     next(error);
   }

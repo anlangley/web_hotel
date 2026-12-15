@@ -113,6 +113,9 @@ model Payment {
   bookingId      String    @unique
   method         String    @db.NVarChar(50)
   amount         Decimal   @db.Decimal(18, 2)
+  paymentCode    String?   @db.NVarChar(50)
+  sepayTransId   String?   @db.NVarChar(100)
+  sepayGateway   String?   @db.NVarChar(50)
   momoOrderId    String?   @db.NVarChar(100)
   momoTransId    String?   @db.NVarChar(100)
   momoResultCode Int?
@@ -125,6 +128,8 @@ model Payment {
   updatedAt      DateTime  @updatedAt
   booking        Booking   @relation(fields: [bookingId], references: [id])
 
+  @@index([paymentCode])
+  @@index([sepayTransId])
   @@map("Payments")
 }
 
