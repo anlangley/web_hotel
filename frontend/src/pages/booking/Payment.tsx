@@ -37,25 +37,25 @@ const PAYMENT_METHODS = [
   {
     id: 'vietqr' as const,
     apiCode: 'VIETQR' as const,
-    name: 'Chuyển khoản nhanh VietQR (MB Bank)',
-    desc: 'Quét mã QR qua ứng dụng ngân hàng bất kỳ, hệ thống ghi nhận và Admin xác nhận thanh toán nhanh chóng.',
-    badge: 'Khuyên Dùng',
+    name: 'Chuyển khoản VietQR',
+    desc: 'Quét mã QR bằng app ngân hàng, tự động xác nhận.',
+    badge: 'Tự động',
     icon: <FaQrcode size={26} color="#005BAA" />,
   },
   {
     id: 'wallet' as const,
     apiCode: 'WALLET' as const,
     name: 'Ví LuxStay',
-    desc: 'Thanh toán tức thì bằng số dư hoàn tiền trong Ví LuxStay, đơn được xác nhận ngay không cần chờ duyệt.',
-    badge: 'Tức Thì',
+    desc: 'Thanh toán ngay bằng số dư Ví LuxStay.',
+    badge: 'Tức thì',
     icon: <FaWallet size={26} color="#D97706" />,
   },
   {
     id: 'counter' as const,
     apiCode: 'CASH' as const,
-    name: 'Thanh toán khi nhận phòng tại quầy lễ tân',
-    desc: 'Admin xác nhận giữ phòng trước; quý khách chưa cần thanh toán ngay và sẽ thanh toán khi đến nhận phòng.',
-    badge: 'Linh Hoạt',
+    name: 'Thanh toán tại quầy lễ tân',
+    desc: 'Giữ phòng trước, thanh toán khi nhận phòng.',
+    badge: 'Linh hoạt',
     icon: <FaMoneyBillWave size={26} color="#059669" />,
   },
 ];
@@ -98,6 +98,7 @@ export const Payment: React.FC = () => {
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [isPaidSuccess, setIsPaidSuccess] = useState(false);
+  const [isAutoConfirmed, setIsAutoConfirmed] = useState(false);
   const [copiedField, setCopiedField] = useState('');
 
   // Countdown timer synced to serverTime (10 minutes)
@@ -215,6 +216,74 @@ export const Payment: React.FC = () => {
     }, 1000);
     return () => clearInterval(timer);
   }, [otpCooldown]);
+
+  // Tự động kiểm tra trạng thái thanh toán VietQR mỗi 2 giây khi đang mở Modal QR (đồng bộ webhook SePay)
+  useEffect(() => {
+    if (!showQRModal || !bookingId || isPaidSuccess) return;
+
+    let stopped = false;
+    const checkPaymentStatus = async () => {
+      try {
+        const res = await apiClient.get(`/payments/status/${bookingId}?_t=${Date.now()}`);
+        if (stopped || !res.data?.success) return;
+        const latest = res.data.data?.booking;
+        if (latest?.paymentStatus === 'PAID' || latest?.status === 'CONFIRMED') {
+          setBooking((prev: any) => (prev ? { ...prev, ...latest } : prev));
+          setIsAutoConfirmed(true);
+          setShowQRModal(false);
+          setIsPaidSuccess(true);
+        } else if (latest?.status === 'CANCELLED') {
+          setShowQRModal(false);
+          void fetchBooking(true);
+        }
+      } catch {
+        // Bỏ qua lỗi mạng thoáng qua khi polling
+      }
+    };
+
+    void checkPaymentStatus();
+    const timer = setInterval(() => {
+      void checkPaymentStatus();
+    }, 2000);
+
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [showQRModal, bookingId, isPaidSuccess, fetchBooking]);
+
+  // Đồng bộ tức thì qua SSE khi có thông báo đặt phòng/thanh toán
+  useEffect(() => {
+    if (!bookingId || isPaidSuccess || booking?.status !== 'AWAITING_PAYMENT') return;
+
+    let cancelled = false;
+    const handleNotification = async (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string }>).detail;
+      if (detail?.type && detail.type !== 'BOOKING') return;
+      try {
+        const res = await apiClient.get(`/payments/status/${bookingId}?_t=${Date.now()}`);
+        if (cancelled || !res.data?.success) return;
+        const latest = res.data.data?.booking;
+        if (latest?.paymentStatus === 'PAID' || latest?.status === 'CONFIRMED') {
+          setBooking((prev: any) => (prev ? { ...prev, ...latest } : prev));
+          setIsAutoConfirmed(true);
+          setShowQRModal(false);
+          setIsPaidSuccess(true);
+        } else if (latest?.status === 'CANCELLED') {
+          setShowQRModal(false);
+          void fetchBooking(true);
+        }
+      } catch {
+        // Bỏ qua lỗi mạng thoáng qua; polling 2s vẫn chạy dự phòng
+      }
+    };
+
+    window.addEventListener('luxstay:notification', handleNotification);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('luxstay:notification', handleNotification);
+    };
+  }, [bookingId, isPaidSuccess, booking?.status, fetchBooking]);
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -451,7 +520,9 @@ export const Payment: React.FC = () => {
             {selectedMethod === 'wallet'
               ? 'ĐÃ THANH TOÁN & XÁC NHẬN'
               : selectedMethod === 'counter'
-              ? 'ĐÃ GHI NHẬN YÊU CẦU GIỮ PHÒNG'
+              ? 'ĐÃ GHI NHẬN YÊU CẦU'
+              : isAutoConfirmed
+              ? 'THANH TOÁN THÀNH CÔNG'
               : 'ĐÃ GHI NHẬN THANH TOÁN'}
           </span>
           <h2 className="success-title">Chào Mừng Quý Khách Đến Với LUXSTAY</h2>
@@ -460,10 +531,12 @@ export const Payment: React.FC = () => {
             Mã đơn đặt phòng của quý khách là{' '}
             <strong className="booking-code-highlight">#{bookingId?.slice(0, 8).toUpperCase()}</strong>.{' '}
             {selectedMethod === 'wallet'
-              ? 'Thanh toán bằng Ví LuxStay thành công! Đơn đặt phòng của quý khách đã được xác nhận ngay lập tức.'
+              ? 'Thanh toán bằng Ví LuxStay thành công. Đơn đặt phòng đã được xác nhận.'
               : selectedMethod === 'counter'
-              ? 'Yêu cầu giữ phòng và thanh toán tại quầy lễ tân đã được ghi nhận. Sau khi Quản trị viên xác nhận giữ phòng, quý khách sẽ thanh toán khi đến làm thủ tục nhận phòng.'
-              : 'Xác nhận chuyển khoản của bạn đã được ghi nhận. Quản trị viên sẽ kiểm tra giao dịch và duyệt đơn trong thời gian sớm nhất.'}
+              ? 'Yêu cầu giữ phòng đã được ghi nhận. Quý khách sẽ thanh toán tại quầy lễ tân khi nhận phòng.'
+              : isAutoConfirmed
+              ? 'Đã nhận thanh toán và xác nhận đơn đặt phòng tự động.'
+              : 'Đã ghi nhận chuyển khoản. Hệ thống sẽ kiểm tra và xác nhận sớm nhất.'}
           </p>
 
           <div className="success-details-box">
@@ -647,13 +720,13 @@ export const Payment: React.FC = () => {
               <div className="payment-timer-banner">
                 <FaClock className="timer-icon" />
                 <span>
-                  Phòng đang được giữ tạm thời trong <strong>{formatTimer(timeLeft)}</strong>. Quý khách vui lòng hoàn tất thanh toán trước khi hết hạn.
+                  Giữ phòng trong <strong>{formatTimer(timeLeft)}</strong>. Vui lòng hoàn tất thanh toán.
                 </span>
               </div>
             )}
 
             <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.4rem', fontWeight: 800, margin: '20px 0 16px', color: 'var(--primary)' }}>
-              Phương Thức Thanh Toán An Toàn
+              Phương thức thanh toán
             </h3>
 
             <div className="payment-methods-list">
@@ -718,10 +791,10 @@ export const Payment: React.FC = () => {
                 }
               >
                 {selectedMethod === 'wallet'
-                  ? 'Nhận Mã OTP & Thanh Toán Bằng Ví LuxStay'
+                  ? 'Thanh toán bằng Ví LuxStay'
                   : selectedMethod === 'counter'
-                  ? 'Xác Nhận Giữ Phòng & Thanh Toán Tại Quầy'
-                  : 'Tiến Hành Quét Mã VietQR'}
+                  ? 'Xác nhận đặt phòng'
+                  : 'Tạo mã VietQR'}
               </Button>
             </div>
           </Card>
@@ -731,7 +804,7 @@ export const Payment: React.FC = () => {
         <div className="payment-summary-col">
           <Card padding="lg">
             <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.25rem', fontWeight: 800, marginBottom: '20px', color: 'var(--primary)' }}>
-              Tóm Tắt Đơn Đặt Phòng
+              Tóm tắt đơn
             </h3>
 
             <div className="summary-item">
@@ -763,7 +836,7 @@ export const Payment: React.FC = () => {
 
             <div className="payment-guarantee-note">
               <FaShieldAlt color="var(--success)" />
-              <span>Giao dịch bảo mật 100% qua cổng thanh toán số hóa</span>
+              <span>Giao dịch được bảo mật</span>
             </div>
           </Card>
         </div>
@@ -773,12 +846,12 @@ export const Payment: React.FC = () => {
       <Modal
         isOpen={showQRModal}
         onClose={() => setShowQRModal(false)}
-        title="Thanh Toán Qua VietQR Chuyển Khoản"
+        title="Quét mã VietQR"
         maxWidth="520px"
       >
         <div style={{ textAlign: 'center' }}>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', marginBottom: '18px' }}>
-            Mở ứng dụng ngân hàng bất kỳ để quét mã VietQR chuẩn NAPAS 24/7 dưới đây
+            Quét mã QR bằng app ngân hàng, hệ thống tự xác nhận khi nhận tiền.
           </p>
 
           {errorMsg && (
@@ -793,14 +866,14 @@ export const Payment: React.FC = () => {
                 <img
                   src={vietQRData.qrCodeUrl}
                   alt="VietQR Code"
-                  style={{ width: '210px', height: '210px', margin: '0 auto', display: 'block', objectFit: 'contain' }}
+                  style={{ width: '260px', height: 'auto', maxHeight: '320px', margin: '0 auto', display: 'block', objectFit: 'contain' }}
                 />
               </div>
 
               <div className="qr-info-box">
                 <div className="qr-info-row">
-                  <span className="qr-info-label">Ngân hàng thụ hưởng:</span>
-                  <strong>{vietQRData.bankId === 'MB' ? 'MB BANK (Quân Đội)' : vietQRData.bankId}</strong>
+                  <span className="qr-info-label">Ngân hàng:</span>
+                  <strong>{/^mb(bank)?$/i.test(vietQRData.bankId) ? 'MB Bank' : vietQRData.bankId}</strong>
                 </div>
 
                 <div className="qr-info-row">
@@ -831,7 +904,7 @@ export const Payment: React.FC = () => {
                 </div>
 
                 <div className="qr-info-row">
-                  <span className="qr-info-label">Nội dung chuyển:</span>
+                  <span className="qr-info-label">Nội dung:</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <strong style={{ color: 'var(--accent-dark)' }}>
                       {vietQRData.description}
@@ -847,10 +920,38 @@ export const Payment: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <div
+                style={{
+                  marginTop: '14px',
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  background: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  color: '#065F46',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                }}
+              >
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    background: '#10B981',
+                    display: 'inline-block',
+                  }}
+                />
+                <span>Đang chờ thanh toán tự động...</span>
+              </div>
             </>
           )}
 
-          <div style={{ display: 'flex', gap: '12px', marginTop: '24px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '12px', marginTop: '20px', flexWrap: 'wrap' }}>
             <Button
               variant="outline"
               style={{ flex: '0 0 auto' }}
@@ -864,7 +965,7 @@ export const Payment: React.FC = () => {
               onClick={handleConfirmPaid}
               isLoading={isProcessing}
             >
-              Tôi Đã Hoàn Tất Chuyển Khoản
+              Tôi đã chuyển khoản
             </Button>
           </div>
         </div>

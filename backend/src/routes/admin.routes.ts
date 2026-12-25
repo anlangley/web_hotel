@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getDashboardStats, getAllUsers, updateUserRole } from '../controllers/admin.controller';
+import { getDashboardStats, getRevenueChart, getAllUsers, updateUserRole } from '../controllers/admin.controller';
 import { getAdminRooms } from '../controllers/rooms.controller';
 import { authenticate, requireAdmin } from '../middlewares/auth.middleware';
 
@@ -13,6 +13,12 @@ router.use(authenticate, requireAdmin);
  * @desc    Lấy thống kê dashboard
  */
 router.get('/stats', getDashboardStats);
+
+/**
+ * @route   GET /api/admin/revenue-chart
+ * @desc    Thống kê biểu đồ doanh số theo khoảng thời gian
+ */
+router.get('/revenue-chart', getRevenueChart);
 
 /**
  * @route   GET /api/admin/rooms

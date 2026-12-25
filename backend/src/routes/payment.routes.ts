@@ -5,10 +5,20 @@ import {
   getPaymentStatus,
   requestWalletPaymentOtp,
   payWithWallet,
+  handleSepayWebhook,
+  createSepayPgCheckout,
+  handleSepayPgIpn,
 } from '../controllers/payment.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 
 const router = Router();
+
+// Webhook từ SePay Bank (Authorization: Apikey ...) & SePay Payment Gateway IPN (X-Secret-Key)
+router.post('/sepay/webhook', handleSepayWebhook);
+router.post('/sepay/ipn', handleSepayPgIpn);
+
+// Khởi tạo phiên thanh toán chuyển hướng SePay Payment Gateway (cần auth)
+router.post('/sepay/checkout', authenticate, createSepayPgCheckout);
 
 // ── VietQR Payment ──────────────────────────────
 // Tạo lệnh thanh toán (cần auth)

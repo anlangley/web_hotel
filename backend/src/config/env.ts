@@ -62,4 +62,16 @@ export const env = {
   GEMINI_API_KEY: optional('GEMINI_API_KEY', ''),
   GEMINI_MODEL: optional('GEMINI_MODEL', 'gemini-2.5-flash'),
   GEMINI_USE_VERTEXAI: optional('GEMINI_USE_VERTEXAI', 'false') === 'true',
+
+  // SePay VietQR (MB Bank)
+  SEPAY_BANK_ID: optional('SEPAY_BANK_ID', 'MBBank'),
+  SEPAY_ACCOUNT_NO: optional('SEPAY_ACCOUNT_NO', '8820050910'),
+  SEPAY_ACCOUNT_NAME: optional('SEPAY_ACCOUNT_NAME', 'NGUYEN TRUNG KIEN'),
+  SEPAY_WEBHOOK_API_KEY: optional('SEPAY_WEBHOOK_API_KEY', ''),
+
+  // SePay Payment Gateway (sepay-pg-node)
+  SEPAY_PG_ENV: (optional('SEPAY_PG_ENV', 'sandbox') === 'production' ? 'production' : 'sandbox') as 'sandbox' | 'production',
+  SEPAY_PG_MERCHANT_ID: optional('SEPAY_PG_MERCHANT_ID', ''),
+  SEPAY_PG_SECRET_KEY: optional('SEPAY_PG_SECRET_KEY', ''),
+  SEPAY_PG_IPN_SECRET_KEY: optional('SEPAY_PG_IPN_SECRET_KEY', ''),
 } as const;

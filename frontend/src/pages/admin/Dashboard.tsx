@@ -14,6 +14,7 @@ import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { PriceTag } from '../../components/ui/PriceTag';
 import { Skeleton } from '../../components/feedback/Skeleton';
+import { RevenueChartSection } from '../../components/admin/RevenueChartSection';
 import './Admin.css';
 
 interface DashboardStats {
@@ -116,6 +117,9 @@ export const Dashboard: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {/* ── REVENUE CHARTS SECTION ── */}
+      <RevenueChartSection />
 
       {/* ── RECENT BOOKINGS TABLE ── */}
       <div style={{ marginTop: '30px' }}>
